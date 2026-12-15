@@ -1,0 +1,49 @@
+# Virtual environment
+.venv/
+venv/
+.venv*/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Project-local PostgreSQL cluster used for verification
+.pgdata/
+*.pgdata
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+
+# Django
+db.sqlite3
+db.sqlite3-journal
+staticfiles/
+media/*
+!media/datasets/
+media/datasets/*
+!media/datasets/.gitkeep
+
+# Local benchmark data (see docs/benchmark-dataset.md)
+data/
+
+# Logs and editor files
+*.log
+server.log
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
