@@ -17,6 +17,8 @@ from apps.ml_worker import (
     MLWorkerTimeout,
     MLWorkerUnavailable,
 )
+from workers.ml.generation import _validate_config
+from workers.ml.protocol import WorkerError
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 REAL_WORKER_PYTHON = PROJECT_ROOT / ".venv-ml" / "Scripts" / "python.exe"
@@ -176,7 +178,7 @@ def test_real_worker_capabilities_when_ml_environment_is_present():
 
     packages = response.result["packages"]
     assert response.result["python_version"].startswith("3.12")
-    assert response.result["commands"] == ["capabilities"]
+    assert response.result["commands"] == ["capabilities", "generate"]
     assert packages["sdv"] == "2.2.0"
     assert packages["ctgan"] == "0.13.0"
     assert packages["presidio-analyzer"] == "2.2.366"
@@ -184,3 +186,31 @@ def test_real_worker_capabilities_when_ml_environment_is_present():
     assert response.meta["worker_version"]
     assert response.meta["protocol_version"] == 1
     assert response.meta["duration_ms"] >= 0
+
+
+def test_worker_generation_config_enforces_payload_limits():
+    limits = {
+        "max_epochs": 10,
+        "min_batch_size": 10,
+        "max_batch_size": 100,
+    }
+    assert _validate_config(
+        "ctgan",
+        {"epochs": 10, "batch_size": 100},
+        **limits,
+    ) == {"epochs": 10, "batch_size": 100}
+
+    for config in (
+        {"epochs": 11},
+        {"epochs": 0},
+        {"batch_size": 9},
+        {"batch_size": 110},
+        {"batch_size": 15},
+        {"unknown": 1},
+    ):
+        with pytest.raises(WorkerError):
+            _validate_config("ctgan", config, **limits)
+
+    with pytest.raises(WorkerError):
+        _validate_config("gaussian_copula", {"epochs": 1}, **limits)
+    assert _validate_config("gaussian_copula", {}, **limits) == {}

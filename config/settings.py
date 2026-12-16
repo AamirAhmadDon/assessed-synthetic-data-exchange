@@ -87,6 +87,7 @@ INSTALLED_APPS = [
     "apps.accounts",
     "apps.datasets",
     "apps.profiling",
+    "apps.synthesis",
 ]
 
 MIDDLEWARE = [
@@ -179,9 +180,10 @@ SPECTACULAR_SETTINGS = {
     "TITLE": "ASDE API",
     "DESCRIPTION": (
         "Assessed Synthetic Data Exchange — Sprint 1 backend. "
-        "Upload, validate and profile tabular CSV datasets. "
-        "Authentication uses DRF token authentication (preferred for API clients) "
-        "or session authentication with CSRF protection."
+        "Upload, validate and profile tabular CSV datasets, then generate "
+        "synthetic tabular data through the isolated ML worker. Authentication "
+        "uses DRF token authentication (preferred for API clients) or session "
+        "authentication with CSRF protection."
     ),
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
@@ -192,6 +194,10 @@ SPECTACULAR_SETTINGS = {
         {"name": "accounts", "description": "Registration, login and user profile."},
         {"name": "datasets", "description": "CSV upload and dataset metadata."},
         {"name": "profiling", "description": "Statistical and sensitive-data profiling."},
+        {
+            "name": "synthesis",
+            "description": "Synthetic tabular data generation through the isolated ML worker.",
+        },
     ],
 }
 
@@ -229,6 +235,34 @@ ASDE_SCHEMA_SAMPLE_ROWS = env_int("ASDE_SCHEMA_SAMPLE_ROWS", 10_000)
 ASDE_PROFILE_TOP_VALUES = env_int("ASDE_PROFILE_TOP_VALUES", 5)
 ASDE_SENSITIVE_VALUE_SAMPLE_SIZE = env_int("ASDE_SENSITIVE_VALUE_SAMPLE_SIZE", 100)
 ASDE_ENABLE_PRESIDIO = env_bool("ASDE_ENABLE_PRESIDIO", True)
+
+# Synthetic generation limits. CTGAN is intentionally bounded for synchronous
+# execution; larger jobs belong to a later asynchronous workflow.
+ASDE_SYNTHESIS_TIMEOUT_SECONDS = env_int("ASDE_SYNTHESIS_TIMEOUT_SECONDS", 600)
+ASDE_SYNTHESIS_MAX_ROWS = env_int("ASDE_SYNTHESIS_MAX_ROWS", 50_000)
+ASDE_SYNTHESIS_MAX_TRAINING_ROWS = env_int(
+    "ASDE_SYNTHESIS_MAX_TRAINING_ROWS", 10_000
+)
+ASDE_SYNTHESIS_MAX_INPUT_BYTES = env_int(
+    "ASDE_SYNTHESIS_MAX_INPUT_BYTES", 25 * 1024 * 1024
+)
+ASDE_SYNTHESIS_MAX_OUTPUT_BYTES = env_int(
+    "ASDE_SYNTHESIS_MAX_OUTPUT_BYTES", 50 * 1024 * 1024
+)
+ASDE_SYNTHESIS_CTGAN_DEFAULT_EPOCHS = env_int(
+    "ASDE_SYNTHESIS_CTGAN_DEFAULT_EPOCHS", 100
+)
+ASDE_SYNTHESIS_CTGAN_MAX_EPOCHS = env_int("ASDE_SYNTHESIS_CTGAN_MAX_EPOCHS", 300)
+ASDE_SYNTHESIS_CTGAN_DEFAULT_BATCH_SIZE = env_int(
+    "ASDE_SYNTHESIS_CTGAN_DEFAULT_BATCH_SIZE", 500
+)
+ASDE_SYNTHESIS_CTGAN_MIN_BATCH_SIZE = env_int(
+    "ASDE_SYNTHESIS_CTGAN_MIN_BATCH_SIZE", 10
+)
+ASDE_SYNTHESIS_CTGAN_MAX_BATCH_SIZE = env_int(
+    "ASDE_SYNTHESIS_CTGAN_MAX_BATCH_SIZE", 1_000
+)
+ASDE_SYNTHESIS_MIN_CTGAN_ROWS = env_int("ASDE_SYNTHESIS_MIN_CTGAN_ROWS", 2)
 
 # Isolated Python 3.12 ML/NLP worker environment. SDV and Presidio cannot be
 # installed into the Python 3.15 core `.venv`; see requirements-ml.txt.

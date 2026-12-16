@@ -26,8 +26,18 @@ from workers.ml.protocol import (
     success_response,
 )
 
+
+def _generate(payload: dict[str, Any]) -> dict[str, Any]:
+    # Import lazily so capabilities and error handling stay fast even when the
+    # SDV stack is missing or broken.
+    from workers.ml.generation import generate
+
+    return generate(payload)
+
+
 _COMMANDS = {
     "capabilities": lambda payload: collect_capabilities(),
+    "generate": _generate,
 }
 
 

@@ -1,4 +1,4 @@
-# ASDE Database Design (Sprint 1)
+# ASDE Database Design (Sprint 1 + Sprint 2 Stages A–B)
 
 ## 1. Overview
 
@@ -23,6 +23,7 @@ erDiagram
     AUTH_USER ||--o| AUTOTOKEN_TOKEN : "api token"
     AUTH_USER ||--o{ DATASETS_DATASET : "owns"
     DATASETS_DATASET ||--o{ PROFILING_PROFILINGREPORT : "has reports"
+    DATASETS_DATASET ||--o{ SYNTHESIS_SYNTHETICDATASET : "has generated outputs"
 
     AUTH_USER {
         int id PK
@@ -73,6 +74,24 @@ erDiagram
         jsonb quality_report
         jsonb sensitive_data
         varchar engine_version
+        int duration_ms
+        timestamp created_at
+    }
+
+    SYNTHESIS_SYNTHETICDATASET {
+        uuid id PK
+        uuid source_dataset_id FK
+        varchar name
+        varchar model_type
+        bigint random_seed
+        jsonb generation_config
+        jsonb generation_metadata
+        jsonb schema
+        int row_count
+        int column_count
+        varchar file
+        bigint file_size
+        varchar checksum_sha256
         int duration_ms
         timestamp created_at
     }
@@ -191,6 +210,41 @@ Indexes:
 There is no uniqueness constraint on `dataset_id`: history is intentional.
 The API's `GET /api/v1/datasets/{id}/profile/` orders by `created_at DESC` and
 returns the newest report. Reports are never updated after creation.
+
+### 3.5 `synthesis_syntheticdataset`
+
+Generated synthetic artifact with provenance to one source dataset. It is a
+separate table from `datasets_dataset` because generation has different
+lifecycle, ownership and deletion semantics.
+
+| Column | Type | Constraints / notes |
+|---|---|---|
+| `id` | uuid PK | `uuid4`, non-sequential public identifier. |
+| `source_dataset_id` | uuid | `NOT NULL`, FK → `datasets_dataset(id)` `ON DELETE CASCADE`, related name `synthetic_datasets`. |
+| `name` | varchar(200) | Display name; defaults to `"<source name> synthetic"`. |
+| `model_type` | varchar(30) | Choices `gaussian_copula`, `ctgan`. |
+| `random_seed` | bigint | Effective seed, including a server-generated seed. Non-negative. |
+| `generation_config` | jsonb | Effective model options, row count, seed, limits (see §4.6). |
+| `generation_metadata` | jsonb | Safe aggregate worker metadata, checksums and warnings (see §4.6). |
+| `schema` | jsonb | Source schema snapshot (see §4.1). |
+| `row_count` | integer | Requested/generated data rows (excluding header), non-negative. |
+| `column_count` | integer | Generated columns, non-negative. |
+| `file` | varchar(500) | Relative path in private Django file storage (`synthetic/YYYY/MM/<uuid>.csv`). Never exposed by the API. |
+| `file_size` | bigint | Generated CSV bytes, `CHECK (file_size >= 0)`. |
+| `checksum_sha256` | varchar(64) | SHA-256 of the generated CSV bytes. |
+| `duration_ms` | integer | End-to-end service duration in milliseconds, non-negative. |
+| `created_at` | timestamptz | Indexed; default ordering is newest first. |
+
+Indexes:
+
+| Name | Columns | Purpose |
+|---|---|---|
+| `synthesis_syntheticdataset_pkey` | `id` | Primary key. |
+| `syn_source_created_idx` | `source_dataset_id`, `created_at DESC` | List outputs for one source ordered by recency. |
+
+ForeignKey indexes (`source_dataset_id`) are created by Django in addition to
+the composite index. Deleting a source dataset cascades to its generated rows;
+a `post_delete` signal removes each generated file after the transaction commits.
 
 ## 4. JSON document shapes
 
@@ -369,6 +423,58 @@ Two concepts are intentionally separate:
 stored. Neither detection nor classification is a legal anonymisation
 determination.
 
+### 4.6 `synthesis_syntheticdataset.generation_config` and `generation_metadata`
+
+`generation_config` records what was requested and the effective bounded values:
+
+```json
+{
+  "model_type": "ctgan",
+  "row_count": 500,
+  "random_seed": 123456,
+  "model": {"epochs": 100, "batch_size": 500},
+  "training_row_limit": 10000,
+  "max_output_rows": 50000,
+  "max_output_bytes": 52428800
+}
+```
+
+Gaussian Copula records `"model": {}`; any non-empty config is rejected before
+the worker runs.
+
+`generation_metadata` contains only safe aggregate values from the worker plus
+service-side integrity fields:
+
+```json
+{
+  "source_row_count": 48842,
+  "training_row_count": 10000,
+  "warnings": ["training_rows_capped"],
+  "column_sdtypes": {"age": "numerical", "city": "categorical"},
+  "engine": {
+    "sdv_version": "2.2.0",
+    "ctgan_version": "0.13.0",
+    "pandas_version": "2.3.3",
+    "python_version": "3.12.10"
+  },
+  "worker": {
+    "version": "0.2.0",
+    "protocol_version": 1,
+    "duration_ms": 18342
+  },
+  "source_checksum_sha256": "<sha256>",
+  "source_checksum_configured": true,
+  "source_checksum_verified": true,
+  "source_size_bytes": 3974305,
+  "output_size_bytes": 18234
+}
+```
+
+No source data values, full SDV metadata, category lists, filesystem paths or
+generated rows are stored in either document. Warning strings come from a
+controlled set such as `training_rows_capped`, `all_null_column:<name>`,
+`constant_column:<name>` and `high_cardinality_text:<name>`.
+
 ## 5. Lifecycle and state transitions
 
 ### 5.1 Validation status
@@ -399,10 +505,12 @@ report; it records `profile_error` and allows retry.
 
 ### 5.3 Deletion
 
-`Dataset.delete()` cascades to all `ProfilingReport` rows. The stored file is
-removed after the surrounding transaction commits, so a rolled-back deletion
-does not destroy the file. Deleting a user cascades to their datasets,
-reports and API tokens.
+`Dataset.delete()` cascades to all `ProfilingReport` and `SyntheticDataset`
+rows. The source file and generated files are removed after the surrounding
+transaction commits, so a rolled-back deletion does not destroy files. If
+database persistence of a new synthetic row fails after its file is written, the
+service idempotently removes the uncommitted candidate file. Deleting a user
+cascades to their datasets, reports, generated rows and API tokens.
 
 ### 5.4 Retention
 
@@ -415,7 +523,9 @@ reports and API tokens.
 ## 6. Access-control model
 
 - Dataset list/detail/validate/profile/delete queries are scoped by
-  `owner = request.user`.
+  `owner = request.user`. Synthetic dataset queries are scoped by
+  `source_dataset__owner = request.user`; generation requires the same access
+  to the source dataset.
 - Staff users (`is_staff`) and users with the ASDE `admin` role may access all
   datasets through the API.
 - Cross-user access returns **404**, not 403, to avoid disclosing existence.
@@ -427,7 +537,8 @@ reports and API tokens.
 
 - Migrations: `apps/accounts/migrations/0001_initial.py`,
   `apps/datasets/migrations/0001_initial.py`,
-  `apps/profiling/migrations/0001_initial.py`, plus Django/DRF built-ins.
+  `apps/profiling/migrations/0001_initial.py`,
+  `apps/synthesis/migrations/0001_initial.py`, plus Django/DRF built-ins.
 - Apply with `python manage.py migrate`.
 - Verify no model drift with `python manage.py makemigrations --check --dry-run`.
 - JSON columns use PostgreSQL `jsonb`, queried via Django `JSONField`.

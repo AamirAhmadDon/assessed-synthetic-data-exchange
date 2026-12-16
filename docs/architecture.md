@@ -1,4 +1,4 @@
-# ASDE Architecture (Sprint 1 + Sprint 2 Stage A)
+# ASDE Architecture (Sprint 1 + Sprint 2 Stages A–B)
 
 ## 1. Scope
 
@@ -12,11 +12,12 @@ Sprint 1 provides the Django REST Framework backend foundation for ASDE:
 - an initial, review-oriented sensitive-data identification layer.
 
 Sprint 2 Stage A adds an isolated Python 3.12 ML/NLP worker environment and a
-tested JSON subprocess protocol. It does **not** add generation/evaluation API
-endpoints or wire the worker into profiling yet.
+tested JSON subprocess protocol. Stage B adds SDV-based synthetic tabular
+generation through that worker and a separate generated-dataset API. Stage B
+does **not** add privacy/utility evaluation or wire Presidio into profiling.
 
-Synthetic-data generation, privacy-attack evaluation and dataset exchange remain
-outside the implemented scope.
+Synthetic-data privacy evaluation, dataset exchange and worker-based PII
+analysis remain outside the implemented scope.
 
 ## 2. High-level architecture
 
@@ -29,25 +30,29 @@ flowchart LR
         Auth[Accounts API<br/>register / login / me]
         DatasetAPI[Datasets API<br/>list / upload / retrieve / delete / validate]
         ProfileAPI[Profiling API<br/>POST / GET]
+        SynthesisAPI[Synthesis API<br/>generate / list / download / delete]
         Ingest[Ingestion service]
         Validator[CSV validator]
         Engine[Profiling engine]
         Sensitive[Sensitive-data layer]
+        Generation[Generation service]
         Access[Ownership access helpers]
         ORM[Django ORM]
     end
 
-    DB[(PostgreSQL<br/>metadata, reports, users)]
-    Files[(Private file storage<br/>original CSV bytes)]
+    DB[(PostgreSQL<br/>metadata, reports, users, generated metadata)]
+    Files[(Private file storage<br/>original + generated CSV bytes)]
     MLWorker[[Isolated ML/NLP worker<br/>Python 3.12 .venv-ml<br/>SDV / Presidio / spaCy]]
 
     Client -->|JSON| Auth
     Client -->|JSON| DatasetAPI
     Client -->|JSON| ProfileAPI
+    Client -->|JSON| SynthesisAPI
     Docs -->|OpenAPI| Client
 
     DatasetAPI --> Access
     ProfileAPI --> Access
+    SynthesisAPI --> Access
     DatasetAPI --> Ingest
     Ingest --> Validator
     Ingest --> Files
@@ -57,6 +62,10 @@ flowchart LR
     Sensitive -. Stage C .-> MLWorker
     Engine --> Files
     Engine --> ORM
+    SynthesisAPI --> Generation
+    Generation --> MLWorker
+    Generation --> Files
+    Generation --> ORM
     Auth --> ORM
     ORM --> DB
 ```
@@ -65,13 +74,18 @@ Key boundaries:
 
 - **PostgreSQL stores metadata and reports, never CSV contents.**
 - **Django file storage stores the original uploaded bytes unchanged.**
-- Views are thin; validation and profiling live in reusable service modules.
+- **Generated synthetic CSVs are separate artifacts, stored privately with
+  provenance to their source dataset.**
+- Views are thin; validation, profiling and generation live in reusable service
+  modules.
 - The profiling engine knows nothing about HTTP serializers.
 - Sensitive-data analysis is isolated from statistical profiling and degrades
   gracefully when Presidio is unavailable.
 - The ML/NLP worker is a separate process in a separate Python environment. It
   has no Django dependency and receives a minimal environment without
   application secrets.
+- Worker generation receives a private temporary copy of the source, never the
+  stored source path, and returns aggregate metadata rather than data values.
 
 ## 3. Application responsibilities
 
@@ -113,6 +127,16 @@ modifying the credential model.
   PostgreSQL-JSON-safe objects.
 - API views: create a new report and retrieve the latest report.
 
+### `apps.synthesis`
+
+- `SyntheticDataset`: generated artifact with source provenance, model choice,
+  seed, effective config, safe metadata, checksum and private CSV.
+- `access.py`: visibility derived from the source dataset owner.
+- `services/generation.py`: private source copy, checksum verification, worker
+  invocation, result/output validation, persistence and cleanup.
+- `signals.py`: generated-file deletion after row deletion commits.
+- API views: generate, list, retrieve, download and delete.
+
 ### `apps.ml_worker`
 
 This is a non-Django Python package (no models, migrations or INSTALLED_APPS
@@ -124,9 +148,9 @@ entry). It contains:
 - `exceptions.py`: safe structured errors for unavailable workers, timeouts,
   process failures, protocol violations and worker command errors.
 
-The client is intentionally generic. `apps.synthesis`, the sensitive-data
-layer and `apps.evaluation` will call it with their own command payloads in
-later stages.
+The client is intentionally generic. `apps.synthesis` and the sensitive-data
+layer call it with their own command payloads. Stage B adds `generate`; Stage C
+will add worker-based PII analysis.
 
 ### `workers.ml`
 
@@ -135,10 +159,12 @@ Standalone worker code executed by `.venv-ml\Scripts\python.exe -m workers.ml`:
 - `__main__.py`: file protocol, dispatch and structured error envelopes;
 - `capabilities.py`: installed package/model version reporting without importing
   heavy dependencies;
+- `generation.py`: lazy SDV/CTGAN generation, seeding, metadata extraction and
+  output verification;
 - `protocol.py`: request/response envelope types.
 
 The worker imports only the standard library eagerly. SDV, CTGAN, Presidio and
-spaCy imports will be lazy and command-specific.
+spaCy imports are lazy and command-specific.
 
 ### `config`
 
@@ -147,6 +173,8 @@ spaCy imports will be lazy and command-specific.
 - API root and health check.
 - Shared pagination.
 - ML/NLP worker path, timeout, size limits and explicit spaCy model setting.
+- Synthetic generation timeout, row/training-row caps, input/output byte limits
+  and CTGAN epoch/batch bounds.
 
 ## 4. Data ingestion workflow
 
@@ -365,6 +393,8 @@ transaction commits.
 - Missing or cross-user resources use 404.
 - Profiling failures use a safe 500 response; internal exception traces are
   logged server-side and never returned.
+- Synthesis failures use stable `code`/`message` bodies with 400/409/500/503/504
+  status mapping; worker details and source values are never returned.
 - Serializer field errors follow standard DRF structure for malformed requests.
 
 ## 7. Configuration and operational decisions
@@ -385,15 +415,17 @@ transaction commits.
 
 ## 8. Extension points for Sprint 2+
 
-- Add a task queue (Celery/RQ) for asynchronous validation/profiling.
-- Add a dataset download endpoint with authorization and audit logging.
+- Add a task queue (Celery/RQ) for asynchronous validation, profiling and
+  generation.
+- Add a source-dataset download endpoint with authorization and audit logging.
 - Add explicit dataset versioning or immutable file replacement.
-- Add synthetic-data generation services, storing generated datasets separately.
-- Add privacy/utility evaluation services and report models.
+- Add generated-dataset re-profiling/preview workflows and job status.
+- Add privacy/utility evaluation services and report models (Stage D).
 - Add column-level manual sensitivity overrides with provenance.
 - Add token expiry/rotation or an OAuth/JWT strategy if the frontend requires it.
 - Add CORS with an explicit origin allow-list once a frontend exists.
-- Add observability metrics around upload, validation and profiling durations.
+- Add observability metrics around upload, validation, profiling and generation
+  durations.
 
 ## 9. Sprint 2 Stage A — isolated ML/NLP worker foundation
 
@@ -448,9 +480,9 @@ Properties:
 - Raw PII must not be logged or placed in process arguments. Worker stderr is
   not copied into API-visible errors.
 
-The initial worker exposes only `capabilities`, which reports installed package
-and spaCy-model versions without importing heavy libraries. Generation and PII
-commands are added in later stages.
+At Stage A completion the worker exposed only `capabilities`, which reports
+installed package and spaCy-model versions without importing heavy libraries.
+Stage B adds `generate`; Stage C will add worker-based PII analysis.
 
 ### spaCy model selection
 
@@ -483,13 +515,101 @@ analysis process on this machine. Later profiling integration must batch values
 into one worker invocation per profiling run rather than starting a model per
 value. These costs are documented as a synchronous prototype limitation.
 
-### Current Stage A verification
+### Stage A verification (historical)
 
-- 78 core tests pass in the Sprint 1 `.venv`.
+- 78 core tests passed before Stage B.
 - The real worker reports Python 3.12.10, SDV 2.2.0, CTGAN 0.13.0,
   Presidio 2.2.366, spaCy 3.8.21 and both evaluated model versions.
 - `pip check` reports no broken requirements in `.venv-ml`.
 - The existing `.venv` still runs Python 3.15.2 with its Sprint 1 package pins;
   no ML/NLP package was installed there.
-- No synthetic-data generation, evaluation endpoint or Stage B/C behavior is
-  implemented yet.
+
+## 10. Sprint 2 Stage B — synthetic data generation
+
+### Component flow
+
+```mermaid
+sequenceDiagram
+    participant API as Synthesis API
+    participant G as Generation service
+    participant FS as Private storage
+    participant C as MLWorkerClient
+    participant W as workers.ml generation
+    participant DB as PostgreSQL
+
+    API->>G: generate_synthetic_dataset(dataset, model, rows, seed, config)
+    G->>FS: Copy source read-only into temp workspace
+    G->>G: SHA-256 private copy; compare stored checksum
+    G->>C: run("generate", paths + limits + config, timeout)
+    C->>W: request.json
+    W->>W: Validate payload, seed RNGs, train SDV, sample
+    W->>W: Write and verify generated CSV
+    W-->>C: response.json (aggregate metadata only)
+    C-->>G: Validated worker response
+    G->>G: Re-hash private source copy
+    G->>G: Re-validate generated CSV columns/rows/encoding/size
+    G->>FS: Save generated CSV under synthetic/YYYY/MM/
+    G->>DB: Insert SyntheticDataset (cleanup file if insert fails)
+    G->>G: Remove temp workspace
+    API-->>API: Serialize safe metadata only
+```
+
+### Storage and ownership
+
+`SyntheticDataset` is a separate model from `Dataset`. It stores source
+provenance, explicit model choice, seed, effective configuration, safe aggregate
+metadata, schema, dimensions, checksum, duration and a private file. Access is
+derived from `source_dataset.owner`; explicit administrators can review.
+Cross-user requests return 404.
+
+Generated files are saved under non-guessable `synthetic/YYYY/MM/<uuid>.csv`
+paths and are only reachable through the authenticated download route. The
+source dataset's original bytes and checksum are never modified. A worker
+receives a private temporary copy; the service verifies the source checksum
+before the run and re-hashes the copy afterwards.
+
+### Worker metadata boundary
+
+SDV 2.2.0 metadata contains category values and ranges. Returning
+`Metadata.to_dict()` would leak source values into API responses and JSON
+storage. The worker therefore extracts only per-column `sdtype` strings and
+returns aggregate counts, controlled warning strings and package versions.
+The core service ignores unknown worker fields and validates warning prefixes.
+
+### Limits and failure handling
+
+Generation is synchronous with a 600-second default timeout. Inputs, outputs,
+rows, columns, training rows, CTGAN epochs and batch size are bounded. CTGAN
+requires at least two training rows. If the source exceeds the training-row cap,
+the worker samples deterministically and records `training_rows_capped`.
+
+Errors map to safe API responses:
+
+- invalid input/config → 400;
+- unvalidated source, unreadable/oversized source or checksum mismatch → 409;
+- worker unavailable → 503;
+- worker timeout → 504;
+- worker crash, protocol error or invalid output → 500.
+
+Exception messages from pandas/SDV/storage are not copied into API responses or
+logs. Temporary request/response/output files are removed on every outcome. If
+database persistence fails after the generated file is stored, cleanup checks
+whether the row exists and deletes uncommitted candidate files idempotently.
+
+### Privacy position
+
+Stage B records many-to-one provenance and makes reproducibility best-effort via
+recorded seeds, but it is **not** a privacy guarantee. High-cardinality text and
+identifier-like columns can be reproduced; CTGAN can generate implausible
+values; and all-null/constant columns are preserved with warnings. Stage D will
+measure empirical privacy and utility. Nepal-specific PII detection is Stage C
+work and is not solved by synthetic generation alone.
+
+### Current Stage B verification
+
+- Stage B adds 53 generation tests plus a worker config-limit test; the full
+  core suite passes in the `.venv`.
+- Real Gaussian Copula and CTGAN generation pass through `.venv-ml`.
+- `manage.py check`, migration drift check and OpenAPI validation pass.
+- Detailed tests, API examples and limitations are in
+  [sprint-2-stage-b.md](sprint-2-stage-b.md).

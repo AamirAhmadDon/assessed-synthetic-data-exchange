@@ -1,20 +1,20 @@
 # ASDE — Assessed Synthetic Data Exchange
 
 ASDE is an academic web platform for uploading real-world tabular datasets,
-validating them, profiling their statistical structure, and preparing them for
-controlled synthetic-data research. Sprint 1 (Backend Foundation & Data
-Management) is complete. Sprint 2 Stage A adds the isolated ML/NLP environment
-and worker protocol; synthetic generation and evaluation are not implemented
-yet.
+validating them, profiling their statistical structure, and generating synthetic
+tabular data through an isolated ML environment. Sprint 1 (Backend Foundation &
+Data Management) is complete. Sprint 2 Stage A adds the isolated ML/NLP
+environment and worker protocol; Stage B adds SDV-based synthetic generation.
+Worker-based PII detection (Stage C) and privacy/utility evaluation (Stage D)
+are not implemented yet.
 
 > Sprint 1 does **not** generate synthetic data and does **not** run privacy
-> attacks. Stage A does not add those features; it only establishes the
-> separate worker process that later stages will use.
+> attacks. Stage B generates synthetic CSVs, but it does **not** claim they are
+> anonymous. Privacy and utility evaluation is Stage D work.
 
 ## Current status
 
-Sprint 1 is implemented and verified. Sprint 2 Stage A (isolated ML/NLP worker
-foundation) is also implemented:
+Sprint 1 and Sprint 2 Stages A–B are implemented and verified:
 
 - Django 5.2 LTS + Django REST Framework backend.
 - PostgreSQL persistence with Psycopg 3.
@@ -29,9 +29,12 @@ foundation) is also implemented:
 - Isolated Python 3.12 ML/NLP worker with pinned dependencies, a JSON
   request/response contract, timeouts, safe environment filtering and graceful
   unavailability handling.
-- Automated tests: **78 passed** in the final local run.
-- Documentation for architecture, database design, API, Sprint 1 delivery and
-  Stage A environment verification.
+- Synthetic generation with explicit Gaussian Copula and CTGAN selection,
+  recorded seeds/configuration, checksum verification, bounded execution and
+  private generated-file storage/download.
+- Automated tests: **132 passed** in the final local run.
+- Documentation for architecture, database design, API, Sprint 1 delivery,
+  Stage A verification and Stage B generation.
 
 ## Feature summary
 
@@ -75,6 +78,20 @@ foundation) is also implemented:
 - Reports are immutable snapshots; re-profiling retains history, while the API
   returns the latest report.
 
+### Synthetic data generation
+
+- Explicit model choice: Gaussian Copula or CTGAN; no silent model fallback.
+- Generation from a validated source dataset only.
+- Recorded model configuration, effective seed, source/training row counts,
+  warnings, engine versions and output checksum.
+- Private generated-file storage under non-guessable names.
+- Authenticated CSV download; no `/media/` route and no stored path in API data.
+- Owner-only access by default; explicit administrators may review.
+- Bounded input/output rows, columns, bytes, CTGAN epochs and batch size.
+- Synchronous execution with a 600-second default generation timeout.
+- A generated dataset is a Stage B artifact, **not** a proof of anonymity.
+  Privacy/utility evaluation remains Stage D work.
+
 ## Technology stack
 
 | Layer | Technology |
@@ -101,9 +118,10 @@ foundation) is also implemented:
 â”‚   â”œâ”€â”€ datasets/          # metadata, upload, validation, access
 â”‚   â”‚   â””â”€â”€ services/      # ingestion, schema inference, CSV validation
 â”‚   â”œâ”€â”€ ml_worker/         # subprocess client, safe environment, error contract
-â”‚   â””â”€â”€ profiling/         # report model, profiling engine, sensitive layer
+â”‚   â”œâ”€â”€ profiling/         # report model, profiling engine, sensitive layer
+â”‚   â””â”€â”€ synthesis/         # generated datasets, API, worker generation service
 â”œâ”€â”€ config/                # Django settings, URLs, pagination, meta views
-â”œâ”€â”€ docs/                  # architecture, database, API, Sprint 1, Stage A
+â”œâ”€â”€ docs/                  # architecture, database, API, Sprint 1/2 reports
 â”œâ”€â”€ media/datasets/        # private uploaded files (ignored except .gitkeep)
 â”œâ”€â”€ tests/                 # isolated pytest suites and fake worker
 â”œâ”€â”€ workers/ml/            # standalone Python 3.12 JSON worker
@@ -243,6 +261,14 @@ Key variables:
 | `ASDE_ML_WORKER_TIMEOUT_SECONDS` | Per-command worker timeout (default 120 seconds). |
 | `ASDE_ML_WORKER_MAX_REQUEST_BYTES` | JSON request size limit for the worker (default 10 MB). |
 | `ASDE_ML_WORKER_MAX_RESPONSE_BYTES` | JSON response size limit for the worker (default 10 MB). |
+| `ASDE_SYNTHESIS_TIMEOUT_SECONDS` | Synchronous generation timeout (default 600 seconds). |
+| `ASDE_SYNTHESIS_MAX_ROWS` | Maximum generated rows (default 50,000). |
+| `ASDE_SYNTHESIS_MAX_TRAINING_ROWS` | Deterministic training-row cap (default 10,000). |
+| `ASDE_SYNTHESIS_MAX_INPUT_BYTES` | Maximum private source copy (default 25 MB). |
+| `ASDE_SYNTHESIS_MAX_OUTPUT_BYTES` | Maximum generated CSV size (default 50 MB). |
+| `ASDE_SYNTHESIS_CTGAN_DEFAULT_EPOCHS` / `ASDE_SYNTHESIS_CTGAN_MAX_EPOCHS` | CTGAN epoch bounds (default 100 / 300). |
+| `ASDE_SYNTHESIS_CTGAN_DEFAULT_BATCH_SIZE` / `..._MIN_...` / `..._MAX_...` | CTGAN batch-size bounds (defaults 500 / 10 / 1000; multiples of 10). |
+| `ASDE_SYNTHESIS_MIN_CTGAN_ROWS` | Minimum source rows for CTGAN (default 2). |
 | `ASDE_SENSITIVE_COLUMN_RULES_JSON` | Optional JSON override for column-name classification rules. |
 | `DJANGO_SECURE_SSL_REDIRECT`, `DJANGO_SESSION_COOKIE_SECURE`, `DJANGO_CSRF_COOKIE_SECURE`, `DJANGO_SECURE_HSTS_*` | HTTPS hardening switches. |
 
@@ -392,6 +418,7 @@ python -m pytest tests/test_dataset_validation.py -q
 python -m pytest tests/test_profiling.py -q
 python -m pytest tests/test_api_integration.py -q
 python -m pytest tests/test_ml_worker.py -q
+python -m pytest tests/test_synthesis.py -q
 ```
 
 The tests use PostgreSQL and create an isolated test database. The database role
@@ -400,12 +427,14 @@ files are written to temporary directories, not the repository.
 
 `tests/test_ml_worker.py` uses a fake worker for failure, timeout and protocol
 tests, and automatically checks the real `.venv-ml` worker when it is present.
-The full suite skips the real-worker check on machines without `.venv-ml`.
+`tests/test_synthesis.py` uses the same fake worker for generation failure
+modes and runs real Gaussian Copula/CTGAN smoke tests when `.venv-ml` exists.
+The full suite skips the real-worker checks on machines without `.venv-ml`.
 
 Latest verified result (16 December 2026):
 
 ```text
-78 passed in 57.45s
+132 passed in 248.98s (0:04:08)
 ```
 
 ## Security and production checklist
@@ -433,6 +462,13 @@ deployment still requires operation-specific configuration:
 - Worker requests and responses use server-controlled temporary JSON files.
   Keep request/response size limits and timeouts enabled; never pass raw PII on
   the worker command line or log it.
+- Synthetic generation runs only on a private temporary copy of a validated
+  source. Keep `ASDE_SYNTHESIS_MAX_*`, CTGAN epoch/batch limits and the synthesis
+  timeout aligned with available CPU, memory and request-worker capacity.
+- Generated CSVs are private and only available through the authenticated
+  download endpoint. Do not add a public media route.
+- A synthetic CSV is not automatically anonymous. Do not advertise a generated
+  dataset as safe or publishable before Stage D privacy/utility evaluation.
 - Profiling is synchronous in Sprint 1. Put a production queue in front of it
   before accepting large concurrent workloads.
 - CORS is intentionally not enabled in Sprint 1 because there is no browser
@@ -460,8 +496,15 @@ deployment still requires operation-specific configuration:
   datasets.
 - ML/NLP worker timeout: 120 seconds per command by default.
 - Worker JSON request/response limits: 10 MB each by default.
-- Stage A exposes only the `capabilities` worker command. Generation and PII
-  analysis commands are added in later stages, with their own limits.
+- Synthetic generation: synchronous, 600-second default timeout.
+- Synthetic generation limits: 50,000 output rows, 10,000 training rows,
+  25 MB private input copy, 50 MB output, maximum 200 columns.
+- CTGAN defaults: 100 epochs, batch size 500; maximum 300 epochs, batch size
+  1,000; batch size must be a multiple of 10.
+- Training rows above the cap are sampled deterministically and reported in
+  `generation_metadata` as `training_rows_capped`.
+- Stage A exposes `capabilities`; Stage B adds `generate`. Worker-based PII
+  analysis is Stage C work.
 
 ## Benchmark dataset
 
@@ -476,14 +519,21 @@ placement, raw-file preservation and ingestion instructions.
 - [Database design](docs/database-design.md)
 - [API documentation](docs/api-documentation.md)
 - [Sprint 1 delivery report](docs/sprint-1.md)
+- [Sprint 2 Stage A — worker foundation](docs/sprint-2-stage-a.md)
+- [Sprint 2 Stage B — synthetic generation](docs/sprint-2-stage-b.md)
 - [Adult Census benchmark instructions](docs/benchmark-dataset.md)
 
 ## Known limitations
 
-- No synthetic-data generation, privacy attacks or utility evaluation yet.
-- The Stage A ML/NLP worker is a foundation only. The existing profiling
-  sensitive-data layer still uses its in-process Presidio import and regex
-  fallback; wiring profiling to the worker is Stage C work.
+- No privacy attacks or utility evaluation yet; Stage D is not implemented.
+- Synthetic generation is synchronous and bounded. Large datasets/CTGAN runs
+  can time out; there is no queue, progress reporting or cancellation.
+- Synthetic rows are not automatically anonymous. High-cardinality text,
+  identifier-like columns and rare categories can be reproduced; Stage D must
+  measure empirical privacy and utility before publication.
+- The Stage A/B ML/NLP worker now exposes `capabilities` and `generate`. The
+  existing profiling sensitive-data layer still uses its in-process Presidio
+  import and regex fallback; wiring profiling to the worker is Stage C work.
 - Profiling is synchronous; no Celery/queue implementation yet.
 - No frontend or CORS configuration yet.
 - Presidio is not installed in the core `.venv`; the fallback detects emails,
@@ -514,10 +564,13 @@ placement, raw-file preservation and ingestion instructions.
 | `ML/NLP worker environment is not available` | Check `ASDE_ML_WORKER_PYTHON`; create `.venv-ml` and install `requirements-ml.txt`. |
 | Worker reports missing spaCy model | Install the selected `en_core_web_sm-3.8.0` wheel into `.venv-ml`, or change `ASDE_PRESIDIO_SPACY_MODEL` to an installed model. |
 | Worker timeout | Raise `ASDE_ML_WORKER_TIMEOUT_SECONDS` only after checking the requested workload; NLP model loading is slower than ordinary profiling. |
+| Synthesis timeout | Raise `ASDE_SYNTHESIS_TIMEOUT_SECONDS` only after checking rows, training cap, epochs and machine capacity. A 504 means no synthetic row was stored and partial temporary output was removed. |
+| CTGAN request rejected | Use `batch_size` between 10 and 1,000, a multiple of 10, `epochs` between 1 and the configured maximum, and at least two source records. |
+| Synthesis returns 409 | The source must be validated and its stored checksum must match the private copy. Re-validate or re-upload a damaged dataset. |
 | Swagger UI assets do not load | Swagger UI loads its JavaScript from a CDN; ensure browser network access. |
 | Static/admin styles missing | Run `python manage.py collectstatic` for a production static host. |
 
 ## Project identity
 
 **ASDE - Assessed Synthetic Data Exchange**
-**Current milestone: Sprint 1 complete; Sprint 2 Stage A (ML/NLP worker foundation)**
+**Current milestone: Sprint 1 complete; Sprint 2 Stages A–B implemented (worker + synthetic generation)**

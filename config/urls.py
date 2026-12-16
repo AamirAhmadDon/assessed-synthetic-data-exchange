@@ -19,4 +19,5 @@ urlpatterns = [
     path("api/v1/accounts/", include("apps.accounts.urls")),
     path("api/v1/datasets/", include("apps.datasets.urls")),
     path("api/v1/", include("apps.profiling.urls")),
+    path("api/v1/", include("apps.synthesis.urls")),
 ]

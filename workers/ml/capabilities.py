@@ -50,7 +50,7 @@ def collect_capabilities() -> dict[str, Any]:
         "platform": platform.platform(),
         "executable": sys.executable,
         "protocol_version": 1,
-        "commands": ["capabilities"],
+        "commands": ["capabilities", "generate"],
         "packages": packages,
         "spacy_models": spacy_models,
     }

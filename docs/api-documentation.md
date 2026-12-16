@@ -1,4 +1,4 @@
-# ASDE API Documentation (Sprint 1)
+# ASDE API Documentation (Sprint 1 + Sprint 2 Stages A–B)
 
 Base URL: `http://127.0.0.1:8000`
 
@@ -418,9 +418,148 @@ document contract. Detected entities and inferred column classifications are
 separate fields. Direct-identifier categorical frequencies are redacted and
 numeric summaries are suppressed.
 
-## 6. Meta endpoints
+## 6. Synthetic data generation API
 
-### 6.1 API root
+Stage B generates CSV artifacts from a validated source dataset using the
+isolated Python 3.12 worker (SDV Gaussian Copula or CTGAN). All endpoints
+require authentication and follow source-dataset ownership. A generated dataset
+is not automatically anonymous; Stage D privacy/utility evaluation is separate.
+
+### 6.1 List synthetic datasets for a source
+
+`GET /api/v1/datasets/{dataset_id}/synthetic/`
+
+Response **200**: generated outputs for the source ordered newest first.
+**404** if the source is missing or not visible.
+
+### 6.2 Generate a synthetic dataset
+
+`POST /api/v1/datasets/{dataset_id}/synthetic/`
+
+```json
+{
+  "model_type": "gaussian_copula",
+  "row_count": 500,
+  "random_seed": 123456,
+  "name": "Nepal survey synthetic sample"
+}
+```
+
+For CTGAN:
+
+```json
+{
+  "model_type": "ctgan",
+  "row_count": 500,
+  "random_seed": 123456,
+  "name": "Nepal survey CTGAN sample",
+  "config": {
+    "epochs": 100,
+    "batch_size": 500
+  }
+}
+```
+
+Fields:
+
+| Field | Notes |
+|---|---|
+| `model_type` | Required; `gaussian_copula` or `ctgan`. |
+| `row_count` | Required; 1–50,000 (configured maximum). |
+| `random_seed` | Optional integer 0–4,294,967,295; generated and recorded when omitted. |
+| `name` | Optional display name (max 200 chars); defaults to `"<source name> synthetic"`. |
+| `config` | Optional object. Gaussian Copula must omit or send `{}`. CTGAN accepts only `epochs` (1–300, default 100) and `batch_size` (10–1,000, default 500, multiple of 10). |
+
+The source must be `validated`; otherwise **409**. CTGAN also requires at least
+two source records. Response **201** is the synthetic dataset object below.
+
+Errors use `{"code": "...", "message": "..."}`:
+
+| Status | Code | Meaning |
+|---:|---|---|
+| 400 | `synthesis_invalid_request` / serializer errors | Invalid model, rows, seed or config. |
+| 404 | — | Source missing or not visible. |
+| 409 | `synthesis_conflict` | Source not validated, unreadable, oversized, failed checksum or too small for CTGAN. |
+| 500 | `synthesis_failed` | Safe internal generation/storage failure. |
+| 503 | `synthesis_worker_unavailable` | Worker interpreter/environment unavailable. |
+| 504 | `synthesis_timeout` | Generation exceeded the configured timeout. |
+
+### 6.3 Retrieve or delete a synthetic dataset
+
+`GET /api/v1/synthetic/{id}/` — response **200** synthetic dataset object.
+
+`DELETE /api/v1/synthetic/{id}/` — response **204**. Deletes the row and removes
+the private CSV after the transaction commits.
+
+Both return **404** when the output is missing or not visible.
+
+### 6.4 Download a synthetic dataset
+
+`GET /api/v1/synthetic/{id}/download/`
+
+Response **200** with `Content-Type: text/csv` and an attachment filename.
+**404** if the output is not visible or its stored file is missing. The stored
+path is never returned, and there is no public `/media/` route.
+
+### 6.5 Synthetic dataset object
+
+```json
+{
+  "id": "c0e6d5b8-7a53-4e60-8f8d-1a2b3c4d5e6f",
+  "source_dataset": "3f54f7c8-2f7a-4a4d-9d1a-3b7b3f9a1c22",
+  "name": "Nepal survey synthetic sample",
+  "model_type": "gaussian_copula",
+  "model_type_display": "Gaussian Copula",
+  "random_seed": 123456,
+  "row_count": 500,
+  "column_count": 6,
+  "file_size": 18342,
+  "checksum_sha256": "a1b2c3...",
+  "duration_ms": 4120,
+  "download_url": "http://127.0.0.1:8000/api/v1/synthetic/c0e6d5b8-7a53-4e60-8f8d-1a2b3c4d5e6f/download/",
+  "generation_config": {
+    "model_type": "gaussian_copula",
+    "row_count": 500,
+    "random_seed": 123456,
+    "model": {},
+    "training_row_limit": 10000,
+    "max_output_rows": 50000,
+    "max_output_bytes": 52428800
+  },
+  "generation_metadata": {
+    "source_row_count": 2000,
+    "training_row_count": 2000,
+    "warnings": [],
+    "column_sdtypes": {"age": "numerical", "city": "categorical"},
+    "engine": {
+      "sdv_version": "2.2.0",
+      "ctgan_version": "0.13.0",
+      "pandas_version": "2.3.3",
+      "python_version": "3.12.10"
+    },
+    "worker": {"version": "0.2.0", "protocol_version": 1, "duration_ms": 3900},
+    "source_checksum_sha256": "d4e5f6...",
+    "source_checksum_configured": true,
+    "source_checksum_verified": true,
+    "source_size_bytes": 3974305,
+    "output_size_bytes": 18342
+  },
+  "schema": [
+    {"name": "age", "position": 0, "inferred_type": "integer", "nullable": false}
+  ],
+  "created_at": "2026-12-16T10:15:00Z"
+}
+```
+
+Exact serializer fields are defined in the OpenAPI schema. `file` and any
+filesystem path are never returned. `generation_metadata` contains only safe
+aggregate worker metadata, never source values or full SDV metadata. See
+[sprint-2-stage-b.md](sprint-2-stage-b.md) for safeguards, limits and privacy
+limitations.
+
+## 7. Meta endpoints
+
+### 7.1 API root
 
 `GET /api/v1/` — public.
 
@@ -439,7 +578,7 @@ numeric summaries are suppressed.
 }
 ```
 
-### 6.2 Health check
+### 7.2 Health check
 
 `GET /api/v1/health/` — public.
 
@@ -455,7 +594,7 @@ Database failure **503**:
 {"status": "unavailable", "database": "unavailable"}
 ```
 
-### 6.3 OpenAPI and Swagger
+### 7.3 OpenAPI and Swagger
 
 - `GET /api/schema/` — OpenAPI 3 YAML. Use `?format=json` for JSON.
 - `GET /api/docs/` — Swagger UI (loads assets from a CDN).
@@ -466,7 +605,7 @@ Generate and validate the schema without running a server:
 python manage.py spectacular --validate --file "$env:TEMP\asde-openapi.yaml"
 ```
 
-## 7. End-to-end example
+## 8. End-to-end example
 
 ```powershell
 $base = "http://127.0.0.1:8000"
@@ -495,6 +634,22 @@ Invoke-RestMethod "$base/api/v1/datasets/$($dataset.id)/profile/" -Headers $head
 
 # 5. Explicitly re-profile (adds a new report)
 Invoke-RestMethod -Method Post "$base/api/v1/datasets/$($dataset.id)/profile/" -Headers $headers
+
+# 6. Generate a synthetic dataset
+$synthetic = Invoke-RestMethod -Method Post "$base/api/v1/datasets/$($dataset.id)/synthetic/" `
+  -Headers $headers `
+  -ContentType "application/json" `
+  -Body (@{
+    model_type = "gaussian_copula"
+    row_count = 500
+    random_seed = 123456
+    name = "Adult Census synthetic sample"
+  } | ConvertTo-Json)
+
+# 7. Download the generated CSV through the authenticated endpoint
+Invoke-WebRequest "$base/api/v1/synthetic/$($synthetic.id)/download/" `
+  -Headers $headers `
+  -OutFile ".\synthetic-adult.csv"
 ```
 
 ### Session-authenticated browser example
@@ -507,7 +662,7 @@ Session clients must first obtain a CSRF cookie and send the token:
 
 Token authentication is simpler for scripts and does not need CSRF.
 
-## 8. Limits and permissions summary
+## 9. Limits and permissions summary
 
 | Limit | Default |
 |---|---|
@@ -517,6 +672,12 @@ Token authentication is simpler for scripts and does not need CSRF.
 | Cells (records × columns) | 10,000,000 |
 | Categorical top values | 5 |
 | Sensitive-value sample per column | 100 |
+| Synthetic output rows | 50,000 |
+| Synthetic training rows | 10,000 (deterministically capped and reported) |
+| Synthesis input copy / output size | 25 MB / 50 MB |
+| Synthesis timeout | 600 seconds (synchronous) |
+| CTGAN epochs / batch size | default 100 / 500; max 300 / 1,000; multiple of 10 |
+| CTGAN minimum source records | 2 |
 | List page size | 20 (max 100) |
 
 | Resource | Permission |
@@ -526,4 +687,5 @@ Token authentication is simpler for scripts and does not need CSRF.
 | Dataset list/create | Authenticated; list scoped to owner (staff/admin see all) |
 | Dataset retrieve/delete/validate | Owner or staff/admin |
 | Profiling create/read | Owner or staff/admin |
+| Synthetic list/create/retrieve/delete/download | Source/output owner or staff/admin |
 | Admin site | Django staff/superuser |
