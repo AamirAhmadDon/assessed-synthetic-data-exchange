@@ -1,4 +1,4 @@
-# ASDE API Documentation (Sprint 1 + Sprint 2 Stages A–B)
+# ASDE API Documentation (Sprint 1 + Sprint 2 Stages A–C)
 
 Base URL: `http://127.0.0.1:8000`
 
@@ -301,7 +301,8 @@ Re-runs structural validation against the stored file.
 
 - If the dataset is not yet validated, it is validated first.
 - Loads a bounded DataFrame, computes dataset/column/quality statistics and
-  runs the sensitive-data layer.
+  runs the sensitive-data layer, which batches bounded sampled values to the
+  isolated PII worker and merges aggregate detections with regex findings.
 - Each successful call creates a **new immutable report** (history is kept).
 
 Response **201**: profiling report object (see §5.2).
@@ -311,8 +312,9 @@ Errors:
 - 400 structured validation errors if the dataset is invalid.
 - 404 if the dataset is missing or not visible.
 - 500 `{"code": "profiling_failed", "message": "..."}` for an unexpected
-  profiling error. The dataset's `profile_status` becomes `failed` and a safe
-  `profile_error` is stored.
+  profiling error, or when the PII worker fails while
+  `ASDE_PII_FALLBACK_TO_REGEX=False`. The dataset's `profile_status` becomes
+  `failed` and a safe `profile_error` is stored.
 
 ### 5.2 Retrieve the latest report
 
@@ -377,12 +379,34 @@ Report shape:
   "sensitive_data": {
     "method": {
       "presidio_enabled": true,
-      "presidio_available": false,
+      "presidio_available": true,
       "presidio_error": false,
       "regex_fallback": true,
       "regex_patterns": ["EMAIL_ADDRESS", "PHONE_NUMBER", "UK_NI_NUMBER", "US_PASSPORT", "US_SSN"],
       "value_sample_limit": 100,
-      "presidio_value_sample_limit": 20
+      "presidio_value_sample_limit": 20,
+      "pii_worker_status": "ok",
+      "pii_worker_error_code": null,
+      "pii_worker_value_cap": 2000,
+      "pii_worker_engine": {
+        "presidio_version": "2.2.366",
+        "spacy_version": "3.8.21",
+        "spacy_model": "en_core_web_sm",
+        "spacy_model_version": "3.8.0",
+        "phonenumbers_version": "9.0.45",
+        "python_version": "3.12.10"
+      },
+      "sampling": {
+        "strategy": "first_non_null_values_round_robin",
+        "regex_value_sample_limit": 100,
+        "worker_per_column_sample_limit": 20,
+        "worker_value_cap": 2000,
+        "worker_columns_submitted": 7,
+        "worker_values_submitted": 27,
+        "worker_values_omitted_by_cap": 0,
+        "worker_incomplete_coverage": false,
+        "dataset_value_coverage_incomplete": false
+      }
     },
     "columns": [
       {
@@ -396,6 +420,13 @@ Report shape:
             "match_count": 4,
             "sample_size": 4,
             "match_ratio": 1.0
+          },
+          {
+            "entity_type": "EMAIL_ADDRESS",
+            "source": "presidio",
+            "match_count": 4,
+            "sample_size": 4,
+            "match_ratio": 1.0
           }
         ],
         "requires_manual_review": true,
@@ -404,7 +435,17 @@ Report shape:
     ],
     "manual_review_columns": ["email"],
     "detected_entity_types": ["EMAIL_ADDRESS"],
-    "disclaimer": "These are heuristic candidates for manual review, not proof that a column contains sensitive information. Detection is sampled, and passing this check does not guarantee anonymisation or prevent re-identification."
+    "disclaimer": "These are heuristic candidates for manual review, not proof that a column contains sensitive information. Detection is sampled, and passing this check does not guarantee anonymisation or prevent re-identification.",
+    "limitations": [
+      "Column-name rules are configurable heuristics and may over- or under-flag columns.",
+      "Value detection is sampled and may miss rare or obfuscated identifiers.",
+      "Worker PII detection is bounded by per-column and total value caps; coverage is incomplete.",
+      "Presidio uses the English-only spaCy model; Devanagari/Nepali-script values are not analysed as text PII.",
+      "Nepal citizenship numbers have no dedicated value recognizer and are unsupported by default.",
+      "Nepal PAN detection is context-gated (nine digits plus PAN/tax context) and has no checksum validation.",
+      "Presidio is optional; with fallback enabled, worker/model unavailability leaves only regex and column-name heuristics.",
+      "No detection result is a guarantee of anonymity or non-identifiability."
+    ]
   },
   "engine_version": "1.0.0",
   "duration_ms": 39,
@@ -416,7 +457,18 @@ Exact statistics vary by column type; see
 [database-design.md §4](database-design.md#4-json-document-shapes) for the full
 document contract. Detected entities and inferred column classifications are
 separate fields. Direct-identifier categorical frequencies are redacted and
-numeric summaries are suppressed.
+numeric summaries are suppressed. `NP_PAN` is redactable; `ORGANIZATION` is
+reported but does not by itself trigger redaction.
+
+Worker detections contain aggregate counts and ratios only; raw values, matched
+spans and engine exception text are never returned by the worker/API or stored.
+On worker failure with fallback enabled, the response is still **201** (or
+**200** on GET) with regex results and `pii_worker_status` such as
+`unavailable`, `timeout`, `command_error`, `failed`, `protocol_error` or
+`invalid_result`; `pii_worker_error_code` carries a sanitized worker code for
+`command_error`. With `ASDE_PII_FALLBACK_TO_REGEX=False`, worker failure returns
+**500** `profiling_failed` and marks the dataset profile failed. Disabling
+`ASDE_ENABLE_PRESIDIO` skips the worker (`pii_worker_status="disabled"`).
 
 ## 6. Synthetic data generation API
 
@@ -537,7 +589,7 @@ path is never returned, and there is no public `/media/` route.
       "pandas_version": "2.3.3",
       "python_version": "3.12.10"
     },
-    "worker": {"version": "0.2.0", "protocol_version": 1, "duration_ms": 3900},
+    "worker": {"version": "0.3.0", "protocol_version": 1, "duration_ms": 3900},
     "source_checksum_sha256": "d4e5f6...",
     "source_checksum_configured": true,
     "source_checksum_verified": true,
@@ -671,7 +723,10 @@ Token authentication is simpler for scripts and does not need CSRF.
 | Columns | 200 |
 | Cells (records × columns) | 10,000,000 |
 | Categorical top values | 5 |
-| Sensitive-value sample per column | 100 |
+| Sensitive-value regex sample per column | 100 |
+| PII worker sample per column | 20 |
+| PII worker values per profiling run | 2,000 |
+| PII worker timeout | 120 seconds |
 | Synthetic output rows | 50,000 |
 | Synthetic training rows | 10,000 (deterministically capped and reported) |
 | Synthesis input copy / output size | 25 MB / 50 MB |

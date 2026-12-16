@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -38,6 +39,180 @@ def _write_generated_rows(
         writer.writerow(output_header)
         for index in range(rows):
             writer.writerow([f"fake-{column}-{index}" for column in output_header])
+
+
+_PAN_NUMBER_RE = re.compile(r"(?<!\d)\d{9}(?!\d)")
+_PAN_TEXT_CONTEXT_RE = re.compile(
+    r"\b(?:pan|permanent|tax|taxpayer|ird|inland|revenue|vat)\b",
+    re.IGNORECASE,
+)
+_PHONE_VALUES = {
+    "9841234567",
+    "+977-9841234567",
+    "+977 1 4412345",
+    "01-4412345",
+    "014412345",
+    "061-512345",
+    "9779841234567",
+    "009779841234567",
+    "+977-01-4412345",
+}
+
+
+def _fake_pii_detections(column: dict) -> list[dict]:
+    values = column.get("values") or []
+    context = {str(item).casefold() for item in (column.get("context") or [])}
+    pan_context = bool(
+        context
+        & {
+            "pan",
+            "pan number",
+            "pan no",
+            "pan card",
+            "pan_number",
+            "pan_no",
+            "permanent",
+            "tax",
+            "taxpayer",
+            "ird",
+            "inland",
+            "revenue",
+            "vat",
+        }
+    )
+    counts: dict[str, int] = {}
+    for value in values:
+        text = str(value)
+        seen = set()
+        if "@" in text:
+            seen.add("EMAIL_ADDRESS")
+        if "Alice" in text or "Ram Bahadur" in text:
+            seen.add("PERSON")
+        if _PAN_NUMBER_RE.search(text) and (
+            pan_context or _PAN_TEXT_CONTEXT_RE.search(text)
+        ):
+            seen.add("NP_PAN")
+        if text.strip() in _PHONE_VALUES:
+            seen.add("PHONE_NUMBER")
+        for entity_type in seen:
+            counts[entity_type] = counts.get(entity_type, 0) + 1
+    return [
+        {"entity_type": entity_type, "match_count": count}
+        for entity_type, count in sorted(counts.items())
+        if count > 0
+    ]
+
+
+def _handle_pii(payload: dict, response_path: Path, command: str, request_id) -> int:
+    mode = payload.get("mode")
+    columns_result = []
+    for raw_column in payload.get("columns") or []:
+        values = raw_column.get("values") or []
+        detections = (
+            [] if mode == "pii_empty" else _fake_pii_detections(raw_column)
+        )
+        columns_result.append(
+            {
+                "column_index": raw_column.get("column_index"),
+                "sample_size": len(values),
+                "detections": detections,
+            }
+        )
+
+    engine = {
+        "presidio_version": "2.2.366",
+        "spacy_version": "3.8.21",
+        "spacy_model": payload.get("spacy_model", "en_core_web_sm"),
+        "spacy_model_version": "3.8.0",
+        "phonenumbers_version": "9.0.45",
+        "python_version": "3.12.0",
+    }
+
+    if mode == "pii_wrong_column_index" and columns_result:
+        columns_result[0]["column_index"] = 999
+    elif mode == "pii_missing_column" and columns_result:
+        columns_result.pop()
+    elif mode == "pii_duplicate_column" and columns_result:
+        columns_result.append(dict(columns_result[0]))
+    elif mode == "pii_wrong_sample_size" and columns_result:
+        columns_result[0]["sample_size"] = int(columns_result[0]["sample_size"]) + 1
+    elif mode == "pii_count_exceeds_sample" and columns_result:
+        sample_size = int(columns_result[0]["sample_size"])
+        columns_result[0]["detections"] = [
+            {"entity_type": "PERSON", "match_count": sample_size + 1}
+        ]
+    elif mode == "pii_unknown_entity" and columns_result:
+        columns_result[0]["detections"] = [
+            {"entity_type": "RAW_VALUE_LEAK", "match_count": 1}
+        ]
+    elif mode == "pii_negative_count" and columns_result:
+        columns_result[0]["detections"] = [
+            {"entity_type": "PERSON", "match_count": -1}
+        ]
+    elif mode == "pii_bad_detection_shape" and columns_result:
+        columns_result[0]["detections"] = {"PERSON": 1}
+    elif mode == "pii_leak_entity" and columns_result:
+        columns_result[0]["detections"] = [
+            {"entity_type": "ALICE-SENSITIVE-VALUE", "match_count": 1}
+        ]
+    elif mode == "pii_leak_engine":
+        engine["presidio_version"] = "ALICE-SENSITIVE-VALUE"
+    elif mode == "pii_leak_extra" and columns_result:
+        columns_result[0]["raw_values"] = ["ALICE-SENSITIVE-VALUE"]
+        if columns_result[0]["detections"]:
+            columns_result[0]["detections"][0]["value"] = "ALICE-SENSITIVE-VALUE"
+        else:
+            columns_result[0]["detections"] = [
+                {
+                    "entity_type": "PERSON",
+                    "match_count": 1,
+                    "value": "ALICE-SENSITIVE-VALUE",
+                }
+            ]
+
+    result = {
+        "columns": columns_result,
+        "column_count": len(columns_result),
+        "value_count": sum(int(item["sample_size"]) for item in columns_result),
+        "detected_entity_types": sorted(
+            {
+                detection["entity_type"]
+                for item in columns_result
+                for detection in item.get("detections", [])
+                if isinstance(detection, dict)
+                and isinstance(detection.get("entity_type"), str)
+            }
+        ),
+        "engine": engine,
+    }
+    if mode == "pii_leak_extra":
+        result["leak"] = "ALICE-SENSITIVE-VALUE"
+    elif mode == "pii_wrong_column_count":
+        result["column_count"] = int(result["column_count"]) + 1
+    elif mode == "pii_wrong_value_count":
+        result["value_count"] = int(result["value_count"]) + 1
+    elif mode == "pii_wrong_entity_summary":
+        result["detected_entity_types"] = ["RAW_VALUE_LEAK"]
+    elif mode == "pii_duplicate_zero_detection" and columns_result:
+        columns_result[0]["detections"] = [
+            {"entity_type": "PERSON", "match_count": 0},
+            {"entity_type": "PERSON", "match_count": 1},
+        ]
+    elif mode == "pii_bool_column_count":
+        result["column_count"] = True
+
+    _write(
+        response_path,
+        {
+            "protocol_version": PROTOCOL_VERSION,
+            "request_id": request_id,
+            "ok": True,
+            "command": command,
+            "result": result,
+            "meta": {"fake": True},
+        },
+    )
+    return 0
 
 
 def _handle_generate(payload: dict, response_path: Path, command: str, request_id) -> int:
@@ -203,6 +378,8 @@ def main() -> int:
         return 0
     if command == "generate":
         return _handle_generate(payload, response_path, command, request_id)
+    if command == "pii":
+        return _handle_pii(payload, response_path, command, request_id)
 
     result = {
         "command": command,

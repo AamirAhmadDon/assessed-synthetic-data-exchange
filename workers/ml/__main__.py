@@ -35,9 +35,18 @@ def _generate(payload: dict[str, Any]) -> dict[str, Any]:
     return generate(payload)
 
 
+def _analyze_pii(payload: dict[str, Any]) -> dict[str, Any]:
+    # Import lazily so capabilities and error handling stay fast even when the
+    # Presidio/spaCy stack is missing or broken.
+    from workers.ml.pii import analyze_pii
+
+    return analyze_pii(payload)
+
+
 _COMMANDS = {
     "capabilities": lambda payload: collect_capabilities(),
     "generate": _generate,
+    "pii": _analyze_pii,
 }
 
 

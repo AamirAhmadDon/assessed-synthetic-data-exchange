@@ -1,4 +1,4 @@
-# ASDE Architecture (Sprint 1 + Sprint 2 Stages A–B)
+# ASDE Architecture (Sprint 1 + Sprint 2 Stages A–C)
 
 ## 1. Scope
 
@@ -13,11 +13,12 @@ Sprint 1 provides the Django REST Framework backend foundation for ASDE:
 
 Sprint 2 Stage A adds an isolated Python 3.12 ML/NLP worker environment and a
 tested JSON subprocess protocol. Stage B adds SDV-based synthetic tabular
-generation through that worker and a separate generated-dataset API. Stage B
-does **not** add privacy/utility evaluation or wire Presidio into profiling.
+generation through that worker and a separate generated-dataset API. Stage C
+adds worker-based Presidio PII detection, including reviewed Nepal phone and
+context-gated PAN recognizers, with bounded sampling and safe fallback.
 
-Synthetic-data privacy evaluation, dataset exchange and worker-based PII
-analysis remain outside the implemented scope.
+Stage C does **not** add privacy/utility evaluation. Synthetic-data privacy
+evaluation and dataset exchange remain outside the implemented scope.
 
 ## 2. High-level architecture
 
@@ -42,7 +43,7 @@ flowchart LR
 
     DB[(PostgreSQL<br/>metadata, reports, users, generated metadata)]
     Files[(Private file storage<br/>original + generated CSV bytes)]
-    MLWorker[[Isolated ML/NLP worker<br/>Python 3.12 .venv-ml<br/>SDV / Presidio / spaCy]]
+    MLWorker[[Isolated ML/NLP worker<br/>Python 3.12 .venv-ml<br/>SDV / Presidio / spaCy / phonenumbers]]
 
     Client -->|JSON| Auth
     Client -->|JSON| DatasetAPI
@@ -59,7 +60,7 @@ flowchart LR
     Ingest --> ORM
     ProfileAPI --> Engine
     Engine --> Sensitive
-    Sensitive -. Stage C .-> MLWorker
+    Sensitive -->|pii command| MLWorker
     Engine --> Files
     Engine --> ORM
     SynthesisAPI --> Generation
@@ -79,11 +80,15 @@ Key boundaries:
 - Views are thin; validation, profiling and generation live in reusable service
   modules.
 - The profiling engine knows nothing about HTTP serializers.
-- Sensitive-data analysis is isolated from statistical profiling and degrades
-  gracefully when Presidio is unavailable.
+- Sensitive-data analysis is isolated from statistical profiling and, when
+  fallback is enabled (the default), degrades gracefully when the PII worker or
+  Presidio is unavailable.
 - The ML/NLP worker is a separate process in a separate Python environment. It
   has no Django dependency and receives a minimal environment without
   application secrets.
+- Worker PII analysis receives bounded sampled values in a private JSON request
+  file and returns aggregate entity counts plus safe engine metadata only, never
+  raw values or spans.
 - Worker generation receives a private temporary copy of the source, never the
   stored source path, and returns aggregate metadata rather than data values.
 
@@ -122,7 +127,8 @@ modifying the credential model.
   quality report and sensitive-data results.
 - `services/engine.py`: DataFrame loading, dataset statistics, column statistics,
   quality findings, JSON sanitisation and report persistence.
-- `services/sensitive.py`: optional Presidio and regex/column-name fallback.
+- `services/sensitive.py`: worker-based Presidio PII analysis, bounded
+  sampling/result validation and regex/column-name fallback.
 - `services/json_utils.py`: strict conversion of Pandas/NumPy values to
   PostgreSQL-JSON-safe objects.
 - API views: create a new report and retrieve the latest report.
@@ -148,9 +154,8 @@ entry). It contains:
 - `exceptions.py`: safe structured errors for unavailable workers, timeouts,
   process failures, protocol violations and worker command errors.
 
-The client is intentionally generic. `apps.synthesis` and the sensitive-data
-layer call it with their own command payloads. Stage B adds `generate`; Stage C
-will add worker-based PII analysis.
+The client is intentionally generic. `apps.synthesis` calls it with `generate`
+and the sensitive-data layer calls it with `pii`.
 
 ### `workers.ml`
 
@@ -161,10 +166,13 @@ Standalone worker code executed by `.venv-ml\Scripts\python.exe -m workers.ml`:
   heavy dependencies;
 - `generation.py`: lazy SDV/CTGAN generation, seeding, metadata extraction and
   output verification;
+- `pii.py`: lazy Presidio/spaCy/phonenumbers PII analysis, reviewed Nepal phone
+  and context-gated PAN recognizers, payload validation and aggregate result
+  construction;
 - `protocol.py`: request/response envelope types.
 
-The worker imports only the standard library eagerly. SDV, CTGAN, Presidio and
-spaCy imports are lazy and command-specific.
+The worker imports only the standard library eagerly. SDV, CTGAN, Presidio,
+spaCy and phonenumbers imports are lazy and command-specific.
 
 ### `config`
 
@@ -173,6 +181,8 @@ spaCy imports are lazy and command-specific.
 - API root and health check.
 - Shared pagination.
 - ML/NLP worker path, timeout, size limits and explicit spaCy model setting.
+- PII worker timeout, per-column/total value caps, maximum text length and
+  configurable regex fallback.
 - Synthetic generation timeout, row/training-row caps, input/output byte limits
   and CTGAN epoch/batch bounds.
 
@@ -322,35 +332,69 @@ objects through API responses.
 
 The layer reports two separate things:
 
-1. **Detected entities** — value-level matches from regexes and, if installed,
-   Presidio. Results contain entity type, source, count and sample ratio only;
-   matched values are never stored.
+1. **Detected entities** — value-level matches from regexes and, when the
+   isolated PII worker is available, Presidio/spaCy plus reviewed Nepal-specific
+   recognizers. Results contain entity type, source, count and sample ratio
+   only; matched values, spans and raw text are never stored.
 2. **Inferred column classifications** — column-name heuristics for
    `direct_identifier`, `quasi_identifier` and `sensitive_attribute`.
 
-Detection currently covers potential emails, phone numbers, US SSNs, UK National
-Insurance numbers, US passport-like values, and Presidio entity types such as
-persons, locations, credit cards, IBANs, IP addresses and health identifiers.
-Rules are configurable through `ASDE_SENSITIVE_COLUMN_RULES_JSON`.
+Detection covers potential emails, phone numbers, US SSNs, UK National
+Insurance numbers, US passport-like values, and worker entity types: `PERSON`,
+`ORGANIZATION`, `LOCATION`, `EMAIL_ADDRESS`, `PHONE_NUMBER`, `US_SSN`, `UK_NHS`,
+`US_PASSPORT`, `US_DRIVER_LICENSE`, `CREDIT_CARD`, `IBAN_CODE`, `IP_ADDRESS` and
+custom `NP_PAN`. Rules are configurable through
+`ASDE_SENSITIVE_COLUMN_RULES_JSON`.
 
-When a column is a direct identifier or a redactable entity type, top categorical
-values are replaced with `[redacted]` and numeric summaries (mean, range,
-quartiles) are suppressed in the stored report. Missingness and cardinality
-aggregates remain available. Non-identifying aggregate statistics for other
-columns remain available to the dataset owner.
+Nepal-specific worker recognizers:
+
+- **Phone (`PHONE_NUMBER`)**: `phonenumbers.PhoneNumberMatcher(text, "NP")` with
+  `is_valid_number` and region-code `NP` checks. Presidio's default
+  `PhoneRecognizer` is removed so generic non-Nepal ten-digit strings are not
+  accepted by the worker.
+- **PAN (`NP_PAN`)**: a nine-digit pattern with a low base score (`0.4`) and no
+  checksum validation, enabled only through Presidio's
+  `LemmaContextAwareEnhancer(context_matching_mode="whole_word")` when PAN/tax
+  context appears in the value or normalized column name. Context words include
+  `pan`, `pan number`, `pan card`, `permanent account number`, `tax`,
+  `taxpayer`, `ird`, `inland`, `revenue` and `vat`.
+- **Unsupported by value**: Nepal citizenship numbers have no dedicated
+  recognizer, and the English-only spaCy model does not analyse
+  Devanagari/Nepali-script values as text PII. Column-name heuristics still
+  apply.
+
+Worker sampling is bounded and deterministic: regex analysis examines up to
+`ASDE_SENSITIVE_VALUE_SAMPLE_SIZE` (default 100) non-null values per column;
+worker analysis examines up to `ASDE_PII_WORKER_COLUMN_SAMPLE_SIZE` (default 20)
+non-null values per column in round-robin order, capped at
+`ASDE_PII_WORKER_MAX_VALUES` (default 2,000) per profiling run. Values are
+truncated to `ASDE_PII_WORKER_MAX_TEXT_LENGTH` (default 1,000) before being sent
+through a private JSON request file, and only aggregate counts return. Sampling
+metadata records the strategy and whether coverage was incomplete.
+
+When a column is a direct identifier or a redactable entity type (including
+`NP_PAN`), top categorical values are replaced with `[redacted]` and numeric
+summaries (mean, range, quartiles) are suppressed in the stored report.
+`ORGANIZATION` is reported as a detected entity but does not by itself trigger
+redaction. Missingness and cardinality aggregates remain available.
+Non-identifying aggregate statistics for other columns remain available to the
+dataset owner.
 
 **This is a review aid, not an anonymisation guarantee.** Detection is sampled
 and heuristics can both over-flag and under-flag columns.
 
-Presidio is loaded lazily. If the package or NLP model is unavailable, the
-engine logs a warning once and continues with the regex fallback. Presidio is
-not installed in the core `.venv`; the current Sprint 1 runtime path is the
-regex fallback. Stage A provides the separate Python 3.12 Presidio/spaCy worker,
-but Stage C is responsible for wiring it into this layer and reporting
-configured/installed/operational capability states.
+Presidio is not installed in the core `.venv`; it runs in the isolated Python
+3.12 worker. Worker results are validated against an entity allow-list and
+expected column/value counts; unknown extra fields are ignored. Worker failure,
+timeout, malformed output or invalid metadata is recorded with safe
+`pii_worker_status`/`pii_worker_error_code` metadata. With
+`ASDE_PII_FALLBACK_TO_REGEX=True` (default), the engine continues with regex and
+column-name heuristics. With `ASDE_PII_FALLBACK_TO_REGEX=False`, worker failure
+fails profiling with a safe error. `ASDE_ENABLE_PRESIDIO=False` skips the worker
+and records `pii_worker_status="disabled"`.
 
 The worker's default NLP model is `en_core_web_sm` 3.8.0. It is English-only;
-Nepal-specific identifiers require reviewed pattern recognizers rather than
+Nepal-specific identifiers rely on the reviewed pattern recognizers rather than
 assuming the English NER model understands Nepali text.
 
 ## 6. Component communication and state
@@ -482,7 +526,7 @@ Properties:
 
 At Stage A completion the worker exposed only `capabilities`, which reports
 installed package and spaCy-model versions without importing heavy libraries.
-Stage B adds `generate`; Stage C will add worker-based PII analysis.
+Stage B added `generate` and Stage C added `pii` (worker version `0.3.0`).
 
 ### spaCy model selection
 
@@ -602,14 +646,97 @@ Stage B records many-to-one provenance and makes reproducibility best-effort via
 recorded seeds, but it is **not** a privacy guarantee. High-cardinality text and
 identifier-like columns can be reproduced; CTGAN can generate implausible
 values; and all-null/constant columns are preserved with warnings. Stage D will
-measure empirical privacy and utility. Nepal-specific PII detection is Stage C
-work and is not solved by synthetic generation alone.
+measure empirical privacy and utility. Nepal-specific PII detection is provided
+by Stage C (section 11) and is not solved by synthetic generation alone.
 
-### Current Stage B verification
+### Stage B verification (historical)
 
-- Stage B adds 53 generation tests plus a worker config-limit test; the full
-  core suite passes in the `.venv`.
+- Stage B added 53 generation tests plus a worker config-limit test; the full
+  core suite passed in the `.venv` at that stage.
 - Real Gaussian Copula and CTGAN generation pass through `.venv-ml`.
 - `manage.py check`, migration drift check and OpenAPI validation pass.
 - Detailed tests, API examples and limitations are in
   [sprint-2-stage-b.md](sprint-2-stage-b.md).
+
+## 11. Sprint 2 Stage C — worker-based PII detection
+
+### Component flow
+
+```mermaid
+sequenceDiagram
+    participant API as Profiling API
+    participant E as Profiling engine
+    participant S as Sensitive-data service
+    participant C as MLWorkerClient
+    participant W as workers.ml pii command
+    participant DB as PostgreSQL
+
+    API->>E: create_profile_report(dataset)
+    E->>E: Load bounded DataFrame, infer schema
+    E->>S: analyze_sensitive_data(df)
+    S->>S: Regex sample (100/column) + column-name rules
+    S->>S: Select worker values round-robin (20/column, 2000/run cap)
+    S->>C: run("pii", columns + context + entities + limits, timeout)
+    C->>W: request.json (private temp file)
+    W->>W: Validate payload, lazy-load Presidio/spaCy/phonenumbers
+    W->>W: Analyse values; return aggregate counts and engine versions
+    W-->>C: response.json (no raw values or spans)
+    C-->>S: Validated protocol response
+    S->>S: Validate allow-listed entities, counts, engine versions
+    S-->>E: Detected entities, classifications, method/sampling metadata
+    E->>DB: Store immutable JSON report without matched values
+```
+
+### Worker contract
+
+- Worker version `0.3.0`; commands are `capabilities`, `generate` and `pii`.
+- Request payload: `columns` (`column_index`, normalized `context`, sampled
+  `values`), `entities`, `max_values`, `max_columns`, `max_text_length`,
+  `spacy_model`, `language` (`"en"` only). Validation rejects oversized,
+  duplicate, non-string, NUL-containing or unsupported values/entities.
+- Response: `columns` (`column_index`, `sample_size`, aggregate `detections` of
+  `entity_type` and `match_count`), `column_count`, `value_count`,
+  `detected_entity_types`, and `engine` versions (Presidio, spaCy, model,
+  phonenumbers, Python). Raw values, spans and text are never returned.
+- Presidio uses `NlpEngineProvider` with the explicit
+  `ASDE_PRESIDIO_SPACY_MODEL` model (default `en_core_web_sm`), maps
+  `ORG`/`ORGANIZATION` to `ORGANIZATION`, ignores non-requested labels, and
+  registers the custom Nepal phone and PAN recognizers. Imports are lazy so
+  `capabilities` and `generate` do not load the NLP stack.
+- The core validates worker output strictly (expected columns/sample sizes,
+  allow-listed unique entities, bounded non-negative counts, summary counts,
+  versions) and ignores unknown extra fields. Any protocol/validation failure
+  maps to `pii_worker_status="invalid_result"` or the corresponding safe error
+  status and never copies worker text into logs or API responses.
+
+### Defaults and failure behaviour
+
+| Setting | Default |
+|---|---:|
+| `ASDE_ENABLE_PRESIDIO` | `True` |
+| `ASDE_PRESIDIO_SPACY_MODEL` | `en_core_web_sm` |
+| `ASDE_PII_WORKER_TIMEOUT_SECONDS` | 120 seconds |
+| `ASDE_PII_WORKER_MAX_VALUES` | 2,000 values per profiling run |
+| `ASDE_PII_WORKER_COLUMN_SAMPLE_SIZE` | 20 values per column |
+| `ASDE_PII_WORKER_MAX_TEXT_LENGTH` | 1,000 characters per value |
+| `ASDE_PII_FALLBACK_TO_REGEX` | `True` |
+
+With fallback enabled, unavailable worker/environment/model or worker errors
+yield regex/column-name results and safe metadata (`pii_worker_status`,
+`pii_worker_error_code`, `pii_worker_value_cap`, `sampling`). With fallback
+disabled, `SensitiveAnalysisUnavailable` causes profiling to fail safely and
+sets `profile_status="failed"` without storing raw source text in the error.
+`ASDE_ENABLE_PRESIDIO=False` skips the worker.
+
+### Verification
+
+- Stage C adds `tests/test_pii_detection.py`, covering fake-worker profiling
+  integration, sampling caps/round-robin metadata, timeout/unavailable/error/
+  malformed-protocol fallback, tampered worker result rejection, unknown-field
+  ignoring, API metadata/redaction, payload validation and real `.venv-ml`
+  Presidio/Nepal recognizer smoke tests.
+- Existing profiling suites use a deterministic autouse fake PII worker.
+- `requirements-ml.txt` adds `phonenumbers==9.0.45` as a direct dependency (same
+  pinned version); the core `.venv` is unchanged.
+- Detailed test results, limitations and design decisions are in
+  [sprint-2-stage-c.md](sprint-2-stage-c.md).

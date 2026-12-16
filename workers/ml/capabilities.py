@@ -20,6 +20,7 @@ _PACKAGE_NAMES = (
     "sdmetrics",
     "presidio-analyzer",
     "spacy",
+    "phonenumbers",
     "en-core-web-sm",
     "en-core-web-lg",
 )
@@ -50,7 +51,7 @@ def collect_capabilities() -> dict[str, Any]:
         "platform": platform.platform(),
         "executable": sys.executable,
         "protocol_version": 1,
-        "commands": ["capabilities", "generate"],
+        "commands": ["capabilities", "generate", "pii"],
         "packages": packages,
         "spacy_models": spacy_models,
     }

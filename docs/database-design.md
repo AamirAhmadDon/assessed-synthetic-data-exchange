@@ -1,4 +1,4 @@
-# ASDE Database Design (Sprint 1 + Sprint 2 Stages A–B)
+# ASDE Database Design (Sprint 1 + Sprint 2 Stages A–C)
 
 ## 1. Overview
 
@@ -379,12 +379,34 @@ cardinality remain.
 {
   "method": {
     "presidio_enabled": true,
-    "presidio_available": false,
+    "presidio_available": true,
     "presidio_error": false,
     "regex_fallback": true,
     "regex_patterns": ["EMAIL_ADDRESS", "PHONE_NUMBER", "UK_NI_NUMBER", "US_PASSPORT", "US_SSN"],
     "value_sample_limit": 100,
-    "presidio_value_sample_limit": 20
+    "presidio_value_sample_limit": 20,
+    "pii_worker_status": "ok",
+    "pii_worker_error_code": null,
+    "pii_worker_value_cap": 2000,
+    "pii_worker_engine": {
+      "presidio_version": "2.2.366",
+      "spacy_version": "3.8.21",
+      "spacy_model": "en_core_web_sm",
+      "spacy_model_version": "3.8.0",
+      "phonenumbers_version": "9.0.45",
+      "python_version": "3.12.10"
+    },
+    "sampling": {
+      "strategy": "first_non_null_values_round_robin",
+      "regex_value_sample_limit": 100,
+      "worker_per_column_sample_limit": 20,
+      "worker_value_cap": 2000,
+      "worker_columns_submitted": 1,
+      "worker_values_submitted": 2,
+      "worker_values_omitted_by_cap": 0,
+      "worker_incomplete_coverage": false,
+      "dataset_value_coverage_incomplete": false
+    }
   },
   "columns": [
     {
@@ -395,6 +417,13 @@ cardinality remain.
         {
           "entity_type": "EMAIL_ADDRESS",
           "source": "regex",
+          "match_count": 2,
+          "sample_size": 2,
+          "match_ratio": 1.0
+        },
+        {
+          "entity_type": "EMAIL_ADDRESS",
+          "source": "presidio",
           "match_count": 2,
           "sample_size": 2,
           "match_ratio": 1.0
@@ -409,7 +438,13 @@ cardinality remain.
   "disclaimer": "These are heuristic candidates for manual review, not proof that a column contains sensitive information. Detection is sampled, and passing this check does not guarantee anonymisation or prevent re-identification.",
   "limitations": [
     "Column-name rules are configurable heuristics and may over- or under-flag columns.",
-    "Value detection is sampled and may miss rare or obfuscated identifiers."
+    "Value detection is sampled and may miss rare or obfuscated identifiers.",
+    "Worker PII detection is bounded by per-column and total value caps; coverage is incomplete.",
+    "Presidio uses the English-only spaCy model; Devanagari/Nepali-script values are not analysed as text PII.",
+    "Nepal citizenship numbers have no dedicated value recognizer and are unsupported by default.",
+    "Nepal PAN detection is context-gated (nine digits plus PAN/tax context) and has no checksum validation.",
+    "Presidio is optional; with fallback enabled, worker/model unavailability leaves only regex and column-name heuristics.",
+    "No detection result is a guarantee of anonymity or non-identifiability."
   ]
 }
 ```
@@ -419,9 +454,16 @@ Two concepts are intentionally separate:
 - `detected_entities` / `detected_entity_types`: value-level entity detection.
 - `inferred_classifications`: column-name/role heuristics.
 
-`manual_review_columns` is a list of column names. No matched raw values are
-stored. Neither detection nor classification is a legal anonymisation
-determination.
+`manual_review_columns` is a list of column names. No matched raw values, spans
+or worker text are stored. `pii_worker_status` records `ok`, `disabled`,
+`skipped`, `analysis_error` or a safe failure status (`unavailable`, `timeout`,
+`command_error`, `failed`, `protocol_error`, `invalid_result`);
+`pii_worker_error_code` is a sanitized worker code for `command_error`.
+`pii_worker_engine` is populated only when the worker completed successfully,
+and `sampling` records the deterministic round-robin strategy and incomplete
+coverage flags. Neither detection nor classification is a legal anonymisation
+determination. Stage C adds no model or migration changes; it extends this JSON
+document shape only.
 
 ### 4.6 `synthesis_syntheticdataset.generation_config` and `generation_metadata`
 
@@ -458,7 +500,7 @@ service-side integrity fields:
     "python_version": "3.12.10"
   },
   "worker": {
-    "version": "0.2.0",
+    "version": "0.3.0",
     "protocol_version": 1,
     "duration_ms": 18342
   },

@@ -13,6 +13,8 @@ Stage B adds synthetic tabular generation to ASDE through the isolated Python
 Stage B deliberately does **not** implement privacy/utility evaluation (Stage D),
 asynchronous job queues, Celery, Docker, or comparative model selection. A
 generated dataset is an artifact for later evaluation, not a claim of anonymity.
+Worker-based PII detection is a separate Stage C integration documented in
+[sprint-2-stage-c.md](sprint-2-stage-c.md).
 
 ## 2. Architecture
 
@@ -245,9 +247,12 @@ Known limitations:
 
 These limitations apply to any source geography. Nepal-specific PII concerns
 (names, addresses, citizenship numbers, PAN, local phone formats) are **not**
-solved by generation and are not assessed in Stage B. Stage C addresses
-sensitive-value detection; Stage D will address empirical privacy risk. Column
-names and values can still be memorised by a synthesizer regardless of country.
+solved by generation and are not assessed in Stage B. Stage C adds worker-based
+sensitive-value detection, including validated Nepal phone formats and
+context-gated PAN detection (see
+[sprint-2-stage-c.md](sprint-2-stage-c.md)); Stage D will address empirical
+privacy risk. Column names and values can still be memorised by a synthesizer
+regardless of country.
 
 ## 9. Verification
 

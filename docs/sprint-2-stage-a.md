@@ -92,8 +92,9 @@ Design decisions:
   - non-zero worker exit;
   - malformed/mismatched protocol response;
   - structured worker command errors.
-- The worker exposes only `capabilities` in Stage A. It reports Python and
-  installed package/model versions without importing heavy libraries.
+- The worker exposed only `capabilities` in Stage A. It reports Python and
+  installed package/model versions without importing heavy libraries. Later
+  stages added `generate` (Stage B) and `pii` (Stage C).
 - Heavy imports remain lazy and command-specific for later stages.
 
 ## 4. spaCy model comparison
@@ -119,7 +120,8 @@ Decision: use **`en_core_web_sm` 3.8.0** as the default. The large model did not
 improve detection on this representative set, needed about three times the
 memory and took longer to initialise. This is a small English-only comparison,
 not a general quality claim. Nepal-specific identifiers and Nepali text will
-need explicit, reviewed pattern recognizers in Stage C.
+need explicit, reviewed pattern recognizers (added in Stage C; see
+[sprint-2-stage-c.md](sprint-2-stage-c.md)).
 
 Additional measurements under the exact restricted worker environment:
 
@@ -180,12 +182,13 @@ No Sprint 1 model, migration, API or service behavior was changed.
    - add scikit-learn to the core `.venv` additively and update
      `requirements.txt`, or
    - run metric computation in the worker (which already has scikit-learn).
-2. **Profiling integration:** `apps/profiling/services/sensitive.py` still uses
-   its in-process Presidio import and regex fallback. The Stage A worker is not
-   wired in yet; that is Stage C.
-3. **Worker commands:** only `capabilities` exists. Generation, PII analysis and
-   evaluation commands, their payload schemas, batch limits and output
-   validation are later-stage work.
+2. **Profiling integration (resolved in Stage C):** at Stage A completion,
+   `apps/profiling/services/sensitive.py` still used its in-process Presidio
+   import and regex fallback. Stage C wires the worker `pii` command into
+   profiling; see [sprint-2-stage-c.md](sprint-2-stage-c.md).
+3. **Worker commands (partly resolved):** Stage A exposed only `capabilities`.
+   Stage B added `generate` and Stage C added `pii`, with payload limits and
+   output validation. Evaluation commands remain later-stage work.
 4. **Model wheel delivery:** spaCy model wheels are large and not on PyPI. The
    environment currently has both SM and LG models because LG was used for
    comparison; only SM is selected as default. A clean install needs network

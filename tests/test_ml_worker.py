@@ -178,11 +178,12 @@ def test_real_worker_capabilities_when_ml_environment_is_present():
 
     packages = response.result["packages"]
     assert response.result["python_version"].startswith("3.12")
-    assert response.result["commands"] == ["capabilities", "generate"]
+    assert response.result["commands"] == ["capabilities", "generate", "pii"]
     assert packages["sdv"] == "2.2.0"
     assert packages["ctgan"] == "0.13.0"
     assert packages["presidio-analyzer"] == "2.2.366"
     assert packages["spacy"] == "3.8.21"
+    assert packages["phonenumbers"] == "9.0.45"
     assert response.meta["worker_version"]
     assert response.meta["protocol_version"] == 1
     assert response.meta["duration_ms"] >= 0

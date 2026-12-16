@@ -4,17 +4,18 @@ ASDE is an academic web platform for uploading real-world tabular datasets,
 validating them, profiling their statistical structure, and generating synthetic
 tabular data through an isolated ML environment. Sprint 1 (Backend Foundation &
 Data Management) is complete. Sprint 2 Stage A adds the isolated ML/NLP
-environment and worker protocol; Stage B adds SDV-based synthetic generation.
-Worker-based PII detection (Stage C) and privacy/utility evaluation (Stage D)
-are not implemented yet.
+environment and worker protocol; Stage B adds SDV-based synthetic generation;
+Stage C adds worker-based Presidio PII detection with reviewed Nepal-specific
+recognizers. Privacy/utility evaluation (Stage D) is not implemented yet.
 
 > Sprint 1 does **not** generate synthetic data and does **not** run privacy
 > attacks. Stage B generates synthetic CSVs, but it does **not** claim they are
-> anonymous. Privacy and utility evaluation is Stage D work.
+> anonymous. Stage C detects PII candidates for manual review; it is not an
+> anonymisation guarantee. Privacy and utility evaluation is Stage D work.
 
 ## Current status
 
-Sprint 1 and Sprint 2 Stages A–B are implemented and verified:
+Sprint 1 and Sprint 2 Stages A–C are implemented and verified:
 
 - Django 5.2 LTS + Django REST Framework backend.
 - PostgreSQL persistence with Psycopg 3.
@@ -23,8 +24,9 @@ Sprint 1 and Sprint 2 Stages A–B are implemented and verified:
 - Dataset metadata storage and lifecycle status.
 - Statistical profiling with Pandas/NumPy.
 - Missing-value, duplicate-record and dataset-quality analysis.
-- Sensitive-data candidates using optional Presidio plus a documented regex and
-  column-name fallback.
+- Worker-based PII detection using Presidio/spaCy in the isolated `.venv-ml`
+  environment, with validated Nepal phone and context-gated PAN recognizers,
+  bounded sampling and a documented regex/column-name fallback.
 - OpenAPI schema and Swagger UI.
 - Isolated Python 3.12 ML/NLP worker with pinned dependencies, a JSON
   request/response contract, timeouts, safe environment filtering and graceful
@@ -32,9 +34,9 @@ Sprint 1 and Sprint 2 Stages A–B are implemented and verified:
 - Synthetic generation with explicit Gaussian Copula and CTGAN selection,
   recorded seeds/configuration, checksum verification, bounded execution and
   private generated-file storage/download.
-- Automated tests: **132 passed** in the final local run.
+- Automated tests: **178 passed** in the final local run.
 - Documentation for architecture, database design, API, Sprint 1 delivery,
-  Stage A verification and Stage B generation.
+  Stage A verification, Stage B generation and Stage C PII detection.
 
 ## Feature summary
 
@@ -73,6 +75,9 @@ Sprint 1 and Sprint 2 Stages A–B are implemented and verified:
 - Quality findings and completeness score.
 - Sensitive-data candidates, with detected entities separated from inferred
   column classifications.
+- Worker-based Presidio detection merged with regex findings; only aggregate
+  counts and safe engine/sampling metadata are returned and stored. Nepal phone
+  formats are region-validated and nine-digit PAN detection is context-gated.
 - Strict JSON-safe conversion for PostgreSQL `JSONField` (NaN, infinity, NaT,
   NumPy scalars, timestamps and other non-native values).
 - Reports are immutable snapshots; re-profiling retains history, while the API
@@ -104,7 +109,7 @@ Sprint 1 and Sprint 2 Stages A–B are implemented and verified:
 | Database | PostgreSQL with Psycopg 3 (`psycopg[binary]`) |
 | Core data processing | Pandas 3.1.2, NumPy 2.5.5, SciPy 1.18.1 |
 | Worker ML stack | SDV 2.2.0, CTGAN 0.13.0, PyTorch 2.15.0, scikit-learn 1.10.0 |
-| PII NLP | Microsoft Presidio 2.2.366 + spaCy 3.8.21 (isolated worker) |
+| PII NLP | Microsoft Presidio 2.2.366 + spaCy 3.8.21 + phonenumbers 9.0.45 (isolated worker) |
 | Default spaCy model | `en_core_web_sm` 3.8.0 (LG evaluated; not default) |
 | Configuration | python-dotenv |
 | Tests | pytest 9.2.0, pytest-django 4.14.0 |
@@ -150,7 +155,7 @@ ASDE deliberately uses two environments:
 | Environment | Python | Purpose |
 |---|---|---|
 | `.venv` | 3.15.2 | Django, DRF, Pandas 3, tests and the Sprint 1 API |
-| `.venv-ml` | 3.12.10 | SDV/CTGAN, Presidio/spaCy and future ML/NLP worker commands |
+| `.venv-ml` | 3.12.10 | SDV/CTGAN, Presidio/spaCy/phonenumbers worker commands |
 
 SDV 2.2.0 and Presidio 2.2.366 require Python `<3.15`, and SDV requires
 `pandas<3`. They therefore cannot be installed into the existing core `.venv`.
@@ -163,16 +168,27 @@ it.
 ### Presidio note
 
 Presidio is **not installed in the core `.venv`**. It lives only in `.venv-ml`.
-If the worker, Presidio, spaCy or the configured language model is unavailable,
-ASDE uses its documented regex/column-name fallback. Profiling must not fail
-because the optional NLP stack is absent.
+Profiling sends one bounded batch of sampled values per run to the worker `pii`
+command through a private JSON request file and receives aggregate entity counts
+only. Raw values, matched spans and text never cross back, and are not logged,
+stored or returned by the API.
+
+By default, if the worker, Presidio, spaCy, `phonenumbers` or the configured
+language model is unavailable, ASDE continues with the documented
+regex/column-name fallback and records safe `pii_worker_status` metadata.
+Setting `ASDE_PII_FALLBACK_TO_REGEX=False` makes that failure fail profiling
+with a safe `profiling_failed` response instead. Setting
+`ASDE_ENABLE_PRESIDIO=False` skips the worker entirely.
 
 The default model is **`en_core_web_sm` 3.8.0**. `en_core_web_lg` 3.8.0 was also
 evaluated on representative PII examples; it did not improve detection on that
 set, used roughly three times the memory and took longer to initialise. The
 model can be changed with `ASDE_PRESIDIO_SPACY_MODEL`, but the worker must have
-that model installed. See [docs/sprint-2-stage-a.md](docs/sprint-2-stage-a.md)
-for measurements and limitations.
+that model installed. The model is English-only: Devanagari/Nepali-script values
+and Nepal citizenship numbers are not detected by value; Nepal PAN detection is
+context-gated. See [docs/sprint-2-stage-a.md](docs/sprint-2-stage-a.md) and
+[docs/sprint-2-stage-c.md](docs/sprint-2-stage-c.md) for measurements and
+limitations.
 
 ## Installation
 
@@ -255,10 +271,16 @@ Key variables:
 | `ASDE_MAX_DATASET_CELLS` | Maximum records Ã— columns (default 10,000,000). |
 | `ASDE_SCHEMA_SAMPLE_ROWS` | Rows sampled for initial type inference. |
 | `ASDE_PROFILE_TOP_VALUES` | Categorical top-N value frequencies. |
-| `ASDE_ENABLE_PRESIDIO` | Opt in/out of the optional Presidio adapter. |
+| `ASDE_SENSITIVE_VALUE_SAMPLE_SIZE` | Regex value sample per column (default 100). |
+| `ASDE_ENABLE_PRESIDIO` | Opt in/out of worker-based Presidio PII detection (default `True`). |
 | `ASDE_PRESIDIO_SPACY_MODEL` | Explicit spaCy model used by the worker (default `en_core_web_sm`). |
+| `ASDE_PII_WORKER_TIMEOUT_SECONDS` | PII worker timeout per profiling run (default 120 seconds). |
+| `ASDE_PII_WORKER_MAX_VALUES` | Total worker PII value cap per profiling run (default 2,000). |
+| `ASDE_PII_WORKER_COLUMN_SAMPLE_SIZE` | Worker PII sample cap per column (default 20). |
+| `ASDE_PII_WORKER_MAX_TEXT_LENGTH` | Maximum characters sent per PII value (default 1,000). |
+| `ASDE_PII_FALLBACK_TO_REGEX` | Degrade to regex/column heuristics on worker failure (default `True`); `False` fails profiling safely. |
 | `ASDE_ML_WORKER_PYTHON` | Path to the Python 3.12 `.venv-ml` interpreter. |
-| `ASDE_ML_WORKER_TIMEOUT_SECONDS` | Per-command worker timeout (default 120 seconds). |
+| `ASDE_ML_WORKER_TIMEOUT_SECONDS` | Per-command worker timeout for generic client calls (default 120 seconds). |
 | `ASDE_ML_WORKER_MAX_REQUEST_BYTES` | JSON request size limit for the worker (default 10 MB). |
 | `ASDE_ML_WORKER_MAX_RESPONSE_BYTES` | JSON response size limit for the worker (default 10 MB). |
 | `ASDE_SYNTHESIS_TIMEOUT_SECONDS` | Synchronous generation timeout (default 600 seconds). |
@@ -418,6 +440,7 @@ python -m pytest tests/test_dataset_validation.py -q
 python -m pytest tests/test_profiling.py -q
 python -m pytest tests/test_api_integration.py -q
 python -m pytest tests/test_ml_worker.py -q
+python -m pytest tests/test_pii_detection.py -q
 python -m pytest tests/test_synthesis.py -q
 ```
 
@@ -427,14 +450,18 @@ files are written to temporary directories, not the repository.
 
 `tests/test_ml_worker.py` uses a fake worker for failure, timeout and protocol
 tests, and automatically checks the real `.venv-ml` worker when it is present.
-`tests/test_synthesis.py` uses the same fake worker for generation failure
-modes and runs real Gaussian Copula/CTGAN smoke tests when `.venv-ml` exists.
-The full suite skips the real-worker checks on machines without `.venv-ml`.
+`tests/test_pii_detection.py` covers worker-based profiling, tamper rejection,
+failure fallbacks, API metadata and raw-value safety, plus real Presidio/Nepal
+recognizer smoke tests when `.venv-ml` exists. The general profiling suites use a
+deterministic fake PII worker so they stay fast and independent of Presidio.
+`tests/test_synthesis.py` uses the same fake worker for generation failure modes
+and runs real Gaussian Copula/CTGAN smoke tests when `.venv-ml` exists. The full
+suite skips the real-worker checks on machines without `.venv-ml`.
 
 Latest verified result (16 December 2026):
 
 ```text
-132 passed in 248.98s (0:04:08)
+178 passed in 332.60s (0:05:32)
 ```
 
 ## Security and production checklist
@@ -461,7 +488,9 @@ deployment still requires operation-specific configuration:
   secrets, database credentials or bearer tokens to that environment.
 - Worker requests and responses use server-controlled temporary JSON files.
   Keep request/response size limits and timeouts enabled; never pass raw PII on
-  the worker command line or log it.
+  the worker command line or log it. PII analysis sends only bounded sampled
+  values (20 per column, 2,000 per run by default) and accepts aggregate counts
+  only; malformed or tampered worker metadata is rejected and falls back safely.
 - Synthetic generation runs only on a private temporary copy of a validated
   source. Keep `ASDE_SYNTHESIS_MAX_*`, CTGAN epoch/batch limits and the synthesis
   timeout aligned with available CPU, memory and request-worker capacity.
@@ -476,7 +505,9 @@ deployment still requires operation-specific configuration:
 - Upload validation is structural, not malware scanning. If untrusted users can
   upload files, scan files and isolate storage/workers appropriately.
 - The sensitive-data layer is heuristic and sampled. It is **not** an
-  anonymisation guarantee.
+  anonymisation guarantee. Devanagari/Nepali-script values and Nepal citizenship
+  numbers are not detected by value; nine-digit PAN detection requires PAN/tax
+  context in the column name or value.
 
 ## Operational limits and decisions
 
@@ -495,6 +526,8 @@ deployment still requires operation-specific configuration:
 - Explicit administrators (`is_staff` or ASDE `admin` role) can review all
   datasets.
 - ML/NLP worker timeout: 120 seconds per command by default.
+- PII worker: 120-second timeout, 20 values per column and 2,000 values per
+  profiling run by default; regex sampling remains 100 values per column.
 - Worker JSON request/response limits: 10 MB each by default.
 - Synthetic generation: synchronous, 600-second default timeout.
 - Synthetic generation limits: 50,000 output rows, 10,000 training rows,
@@ -503,8 +536,8 @@ deployment still requires operation-specific configuration:
   1,000; batch size must be a multiple of 10.
 - Training rows above the cap are sampled deterministically and reported in
   `generation_metadata` as `training_rows_capped`.
-- Stage A exposes `capabilities`; Stage B adds `generate`. Worker-based PII
-  analysis is Stage C work.
+- Worker commands: `capabilities`, `generate` and `pii` (worker version
+  `0.3.0`, protocol version 1).
 
 ## Benchmark dataset
 
@@ -521,6 +554,7 @@ placement, raw-file preservation and ingestion instructions.
 - [Sprint 1 delivery report](docs/sprint-1.md)
 - [Sprint 2 Stage A — worker foundation](docs/sprint-2-stage-a.md)
 - [Sprint 2 Stage B — synthetic generation](docs/sprint-2-stage-b.md)
+- [Sprint 2 Stage C — worker-based PII detection](docs/sprint-2-stage-c.md)
 - [Adult Census benchmark instructions](docs/benchmark-dataset.md)
 
 ## Known limitations
@@ -531,17 +565,23 @@ placement, raw-file preservation and ingestion instructions.
 - Synthetic rows are not automatically anonymous. High-cardinality text,
   identifier-like columns and rare categories can be reproduced; Stage D must
   measure empirical privacy and utility before publication.
-- The Stage A/B ML/NLP worker now exposes `capabilities` and `generate`. The
-  existing profiling sensitive-data layer still uses its in-process Presidio
-  import and regex fallback; wiring profiling to the worker is Stage C work.
+- The ML/NLP worker exposes `capabilities`, `generate` and `pii`. Profiling uses
+  the worker for Presidio PII detection; if it fails and fallback is enabled,
+  regex/column-name heuristics still run with safe metadata. With
+  `ASDE_PII_FALLBACK_TO_REGEX=False`, worker failure fails profiling safely.
 - Profiling is synchronous; no Celery/queue implementation yet.
 - No frontend or CORS configuration yet.
-- Presidio is not installed in the core `.venv`; the fallback detects emails,
+- Presidio is not installed in the core `.venv`. Regex fallback detects emails,
   phones, SSNs, UK NI numbers and US passport-like values plus column-name
-  heuristics. Names in free text require the isolated Presidio/spaCy worker.
-- The default worker NLP model (`en_core_web_sm`) is English-only. Nepal-specific
-  identifiers and phone formats will require explicitly reviewed pattern
-  recognizers in Stage C.
+  heuristics; free-text names require the isolated Presidio/spaCy worker.
+- PII detection is sampled and bounded (20 values per column, 2,000 per run by
+  default), so coverage is incomplete and rare or obfuscated values can be
+  missed. The default worker NLP model (`en_core_web_sm`) is English-only:
+  Devanagari/Nepali-script values and Nepal citizenship numbers are not detected
+  by value. Nepal phone detection is region-validated with `phonenumbers`, and
+  nine-digit PAN detection is context-gated with no checksum validation.
+- `ORGANIZATION` detections are reported but do not by themselves trigger column
+  redaction; column-name classifications can still redact a column.
 - No API rate limiting or login lockout yet; a public deployment should add
   throttling at the application or reverse-proxy layer.
 - Email uniqueness is enforced at registration/application level rather than by
@@ -560,10 +600,11 @@ placement, raw-file preservation and ingestion instructions.
 | `DJANGO_SECRET_KEY is not set` | Copy `.env.example` to `.env` and set a random secret. |
 | Database connection refused | Start PostgreSQL / the project-local cluster and check host/port. |
 | `permission denied to create database` in tests | Grant `CREATEDB` to the test role. |
-| Presidio warning in logs | Expected when Presidio or its spaCy model is not installed; regex fallback is active. |
+| PII worker warning in logs | The worker, Presidio, `phonenumbers` or its spaCy model is unavailable; regex/column-name fallback is active unless `ASDE_PII_FALLBACK_TO_REGEX=False`. Check `pii_worker_status` and `pii_worker_error_code` in the report. |
 | `ML/NLP worker environment is not available` | Check `ASDE_ML_WORKER_PYTHON`; create `.venv-ml` and install `requirements-ml.txt`. |
 | Worker reports missing spaCy model | Install the selected `en_core_web_sm-3.8.0` wheel into `.venv-ml`, or change `ASDE_PRESIDIO_SPACY_MODEL` to an installed model. |
-| Worker timeout | Raise `ASDE_ML_WORKER_TIMEOUT_SECONDS` only after checking the requested workload; NLP model loading is slower than ordinary profiling. |
+| PII profiling failed with fallback disabled | Either restore the `.venv-ml` PII worker/model or set `ASDE_PII_FALLBACK_TO_REGEX=True`; the safe `profile_error` explains the cause. |
+| PII worker timeout | Raise `ASDE_PII_WORKER_TIMEOUT_SECONDS` only after checking the sampled workload; NLP model loading is slower than ordinary profiling. |
 | Synthesis timeout | Raise `ASDE_SYNTHESIS_TIMEOUT_SECONDS` only after checking rows, training cap, epochs and machine capacity. A 504 means no synthetic row was stored and partial temporary output was removed. |
 | CTGAN request rejected | Use `batch_size` between 10 and 1,000, a multiple of 10, `epochs` between 1 and the configured maximum, and at least two source records. |
 | Synthesis returns 409 | The source must be validated and its stored checksum must match the private copy. Re-validate or re-upload a damaged dataset. |
@@ -573,4 +614,4 @@ placement, raw-file preservation and ingestion instructions.
 ## Project identity
 
 **ASDE - Assessed Synthetic Data Exchange**
-**Current milestone: Sprint 1 complete; Sprint 2 Stages A–B implemented (worker + synthetic generation)**
+**Current milestone: Sprint 1 complete; Sprint 2 Stages A–C implemented (worker, synthetic generation, PII detection)**

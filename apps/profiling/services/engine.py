@@ -34,7 +34,12 @@ from apps.datasets.services.schema import (
 )
 from apps.profiling.models import ProfilingReport
 from apps.profiling.services.json_utils import to_json_safe
-from apps.profiling.services.sensitive import analyze_sensitive_data, sensitive_columns_by_name
+from apps.profiling.services.sensitive import (
+    SensitiveAnalysisUnavailable,
+    analyze_sensitive_data,
+    empty_sensitive_method,
+    sensitive_columns_by_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -456,14 +461,7 @@ def _empty_sensitive_result(error: bool = False) -> dict[str, Any]:
     from apps.profiling.services.sensitive import DISCLAIMER
 
     return {
-        "method": {
-            "presidio_enabled": bool(settings.ASDE_ENABLE_PRESIDIO),
-            "presidio_available": False,
-            "presidio_error": error,
-            "regex_fallback": True,
-            "regex_patterns": [],
-            "value_sample_limit": settings.ASDE_SENSITIVE_VALUE_SAMPLE_SIZE,
-        },
+        "method": empty_sensitive_method(error=error),
         "columns": [],
         "manual_review_columns": [],
         "detected_entity_types": [],
@@ -482,7 +480,11 @@ def _mark_failed(dataset: Dataset, message: str) -> None:
         logger.exception("Unable to persist profiling failure for dataset %s", dataset.id)
 
 
-def create_profile_report(dataset: Dataset) -> ProfilingReport:
+def create_profile_report(
+    dataset: Dataset,
+    *,
+    pii_client=None,
+) -> ProfilingReport:
     """Generate and persist a profiling report for a validated dataset."""
     if dataset.status != Dataset.Status.VALIDATED:
         raise ProfilingError("Dataset must be validated successfully before profiling.")
@@ -505,9 +507,19 @@ def create_profile_report(dataset: Dataset) -> ProfilingReport:
 
         schema = infer_dataframe_schema(df)
         try:
-            sensitive_analysis = analyze_sensitive_data(df)
-        except Exception:
-            logger.exception("Sensitive-data analysis failed for dataset %s", dataset.id)
+            sensitive_analysis = analyze_sensitive_data(df, client=pii_client)
+        except SensitiveAnalysisUnavailable as exc:
+            raise ProfilingError(
+                "Sensitive-data analysis is unavailable and regex fallback is disabled."
+            ) from exc
+        except Exception as exc:
+            # Third-party analyzer messages can contain source text; log only
+            # the exception class and keep profiling alive.
+            logger.warning(
+                "Sensitive-data analysis failed for dataset %s (%s).",
+                dataset.id,
+                exc.__class__.__name__,
+            )
             sensitive_analysis = _empty_sensitive_result(error=True)
 
         duplicate_count = int(df.duplicated(keep="first").sum())

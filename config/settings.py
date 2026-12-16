@@ -235,6 +235,15 @@ ASDE_SCHEMA_SAMPLE_ROWS = env_int("ASDE_SCHEMA_SAMPLE_ROWS", 10_000)
 ASDE_PROFILE_TOP_VALUES = env_int("ASDE_PROFILE_TOP_VALUES", 5)
 ASDE_SENSITIVE_VALUE_SAMPLE_SIZE = env_int("ASDE_SENSITIVE_VALUE_SAMPLE_SIZE", 100)
 ASDE_ENABLE_PRESIDIO = env_bool("ASDE_ENABLE_PRESIDIO", True)
+# Worker-based PII detection. Values are analysed in one bounded batch per
+# profiling run; the regex and column-name layers remain available as fallback.
+ASDE_PII_WORKER_TIMEOUT_SECONDS = env_int("ASDE_PII_WORKER_TIMEOUT_SECONDS", 120)
+ASDE_PII_WORKER_MAX_VALUES = env_int("ASDE_PII_WORKER_MAX_VALUES", 2_000)
+ASDE_PII_WORKER_COLUMN_SAMPLE_SIZE = env_int(
+    "ASDE_PII_WORKER_COLUMN_SAMPLE_SIZE", 20
+)
+ASDE_PII_WORKER_MAX_TEXT_LENGTH = env_int("ASDE_PII_WORKER_MAX_TEXT_LENGTH", 1_000)
+ASDE_PII_FALLBACK_TO_REGEX = env_bool("ASDE_PII_FALLBACK_TO_REGEX", True)
 
 # Synthetic generation limits. CTGAN is intentionally bounded for synchronous
 # execution; larger jobs belong to a later asynchronous workflow.

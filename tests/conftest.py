@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -10,6 +12,7 @@ from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
 from apps.datasets.services.ingestion import create_dataset_from_upload
+from apps.ml_worker import MLWorkerClient
 
 VALID_CSV = b"name,age,city\nAlice,30,Paris\nBob,25,Berlin\n"
 
@@ -29,6 +32,20 @@ def isolated_media(settings, tmp_path):
     default_storage._wrapped = empty
     yield
     default_storage._wrapped = empty
+
+
+@pytest.fixture(autouse=True)
+def fake_pii_worker(monkeypatch):
+    """Use the deterministic fake worker unless a test injects its own client."""
+    client = MLWorkerClient(
+        worker_python=sys.executable,
+        worker_module="tests.fake_ml_worker",
+        timeout=10,
+    )
+    monkeypatch.setattr(
+        "apps.profiling.services.sensitive.MLWorkerClient",
+        lambda: client,
+    )
 
 
 @pytest.fixture
