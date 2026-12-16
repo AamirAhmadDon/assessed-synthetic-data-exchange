@@ -1,4 +1,4 @@
-# ASDE Architecture (Sprint 1)
+# ASDE Architecture (Sprint 1 + Sprint 2 Stage A)
 
 ## 1. Scope
 
@@ -11,8 +11,12 @@ Sprint 1 provides the Django REST Framework backend foundation for ASDE:
 - statistical and quality profiling;
 - an initial, review-oriented sensitive-data identification layer.
 
-Synthetic-data generation, privacy-attack evaluation and dataset exchange are
-outside Sprint 1.
+Sprint 2 Stage A adds an isolated Python 3.12 ML/NLP worker environment and a
+tested JSON subprocess protocol. It does **not** add generation/evaluation API
+endpoints or wire the worker into profiling yet.
+
+Synthetic-data generation, privacy-attack evaluation and dataset exchange remain
+outside the implemented scope.
 
 ## 2. High-level architecture
 
@@ -35,7 +39,7 @@ flowchart LR
 
     DB[(PostgreSQL<br/>metadata, reports, users)]
     Files[(Private file storage<br/>original CSV bytes)]
-    Presidio[[Optional Presidio<br/>NLP adapter]]
+    MLWorker[[Isolated ML/NLP worker<br/>Python 3.12 .venv-ml<br/>SDV / Presidio / spaCy]]
 
     Client -->|JSON| Auth
     Client -->|JSON| DatasetAPI
@@ -50,7 +54,7 @@ flowchart LR
     Ingest --> ORM
     ProfileAPI --> Engine
     Engine --> Sensitive
-    Sensitive -.optional.-> Presidio
+    Sensitive -. Stage C .-> MLWorker
     Engine --> Files
     Engine --> ORM
     Auth --> ORM
@@ -65,6 +69,9 @@ Key boundaries:
 - The profiling engine knows nothing about HTTP serializers.
 - Sensitive-data analysis is isolated from statistical profiling and degrades
   gracefully when Presidio is unavailable.
+- The ML/NLP worker is a separate process in a separate Python environment. It
+  has no Django dependency and receives a minimal environment without
+  application secrets.
 
 ## 3. Application responsibilities
 
@@ -106,12 +113,40 @@ modifying the credential model.
   PostgreSQL-JSON-safe objects.
 - API views: create a new report and retrieve the latest report.
 
+### `apps.ml_worker`
+
+This is a non-Django Python package (no models, migrations or INSTALLED_APPS
+entry). It contains:
+
+- `client.py`: subprocess invocation, temporary request/response files,
+  whitelisted environment, timeouts, response-size limits and protocol
+  validation;
+- `exceptions.py`: safe structured errors for unavailable workers, timeouts,
+  process failures, protocol violations and worker command errors.
+
+The client is intentionally generic. `apps.synthesis`, the sensitive-data
+layer and `apps.evaluation` will call it with their own command payloads in
+later stages.
+
+### `workers.ml`
+
+Standalone worker code executed by `.venv-ml\Scripts\python.exe -m workers.ml`:
+
+- `__main__.py`: file protocol, dispatch and structured error envelopes;
+- `capabilities.py`: installed package/model version reporting without importing
+  heavy dependencies;
+- `protocol.py`: request/response envelope types.
+
+The worker imports only the standard library eagerly. SDV, CTGAN, Presidio and
+spaCy imports will be lazy and command-specific.
+
 ### `config`
 
 - Environment-backed Django settings.
 - Root URL routing, OpenAPI and Swagger UI.
 - API root and health check.
 - Shared pagination.
+- ML/NLP worker path, timeout, size limits and explicit spaCy model setting.
 
 ## 4. Data ingestion workflow
 
@@ -280,10 +315,15 @@ columns remain available to the dataset owner.
 and heuristics can both over-flag and under-flag columns.
 
 Presidio is loaded lazily. If the package or NLP model is unavailable, the
-engine logs a warning once and continues with the regex fallback. Presidio is not
-installed by default in Sprint 1, so the fallback is the current runtime path.
-The optional package supports Python `>=3.9,<4.0` but requires spaCy and a
-language model to be installed separately.
+engine logs a warning once and continues with the regex fallback. Presidio is
+not installed in the core `.venv`; the current Sprint 1 runtime path is the
+regex fallback. Stage A provides the separate Python 3.12 Presidio/spaCy worker,
+but Stage C is responsible for wiring it into this layer and reporting
+configured/installed/operational capability states.
+
+The worker's default NLP model is `en_core_web_sm` 3.8.0. It is English-only;
+Nepal-specific identifiers require reviewed pattern recognizers rather than
+assuming the English NER model understands Nepali text.
 
 ## 6. Component communication and state
 
@@ -354,3 +394,102 @@ transaction commits.
 - Add token expiry/rotation or an OAuth/JWT strategy if the frontend requires it.
 - Add CORS with an explicit origin allow-list once a frontend exists.
 - Add observability metrics around upload, validation and profiling durations.
+
+## 9. Sprint 2 Stage A — isolated ML/NLP worker foundation
+
+### Why two Python environments
+
+The core `.venv` remains on Python 3.15.2 with Pandas 3.1.2. The ML/NLP stack
+cannot be installed there:
+
+| Constraint | Effect |
+|---|---|
+| SDV 2.2.0, CTGAN 0.13.0, Copulas, RDT and SDMetrics require Python `<3.15` | Cannot install in the core `.venv` |
+| SDV requires `pandas<3` | Conflicts with the core Pandas 3.1.2 |
+| Presidio 2.2.366 requires Python `<3.15` and `numpy<2.5` | Conflicts with Python 3.15 / NumPy 2.5.5 |
+
+The worker environment is `.venv-ml` on Python 3.12.10 with the pins in
+`requirements-ml.txt` (SDV 2.2.0, Presidio 2.2.366, spaCy 3.8.21, PyTorch
+2.15.0, scikit-learn 1.10.0, NumPy 2.4.6, Pandas 2.3.3).
+
+The core `.venv` must not be upgraded, downgraded or replaced. Python 3.12 is an
+additional interpreter, not a replacement for Python 3.15.
+
+### Process and file contract
+
+```mermaid
+sequenceDiagram
+    participant C as Django core (Python 3.15)
+    participant T as Server temp directory
+    participant W as workers.ml (Python 3.12)
+
+    C->>T: Create asde-ml-* directory
+    C->>T: Write request.json (protocol, request_id, command, payload)
+    C->>W: python -m workers.ml --request ... --response ...
+    W->>T: Read request.json
+    W->>W: Dispatch command
+    W->>T: Write response.json
+    C->>T: Read and validate response
+    C->>T: Remove temp directory
+```
+
+Properties:
+
+- Command-line arguments contain only server-controlled temporary paths.
+- Requests and responses are UTF-8 JSON with a protocol version, request ID,
+  command, success/error envelope and worker metadata.
+- The worker runs with `shell=False` and a whitelisted environment that excludes
+  `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD` and other application secrets.
+- Timeouts are enforced by the core client; the default is 120 seconds.
+- Request and response JSON are capped at 10 MB each by default.
+- Temporary files are removed after success, timeout or failure.
+- Missing worker Python, timeout, non-zero exit, malformed response, oversized
+  response and structured command errors all become typed client exceptions.
+- Raw PII must not be logged or placed in process arguments. Worker stderr is
+  not copied into API-visible errors.
+
+The initial worker exposes only `capabilities`, which reports installed package
+and spaCy-model versions without importing heavy libraries. Generation and PII
+commands are added in later stages.
+
+### spaCy model selection
+
+`en_core_web_sm` and `en_core_web_lg` 3.8.0 were compared with the same
+Presidio `AnalyzerEngine` configuration on eight representative English PII
+examples covering names, locations, organisations, email addresses, phone
+numbers, credit cards, SSNs and IP addresses. Evaluation counted only the target
+entity types and used entity-type plus span-overlap matching.
+
+| Measurement | `en_core_web_sm` | `en_core_web_lg` |
+|---|---:|---:|
+| Presidio import | 4.135 s | 4.180 s |
+| Model/engine load | 0.685 s | 1.719 s |
+| Eight-example analysis | 0.748 s | 0.334 s |
+| Total process wall time | 6.123 s | 6.877 s |
+| Working set after load | 293.4 MB | 867.9 MB |
+| Working set after analysis | 297.8 MB | 872.5 MB |
+| Precision / recall / F1 | 0.875 / 0.700 / 0.778 | 0.875 / 0.700 / 0.778 |
+
+The larger model did not improve detection on this set and used roughly three
+times the memory. The small model is therefore the default
+(`ASDE_PRESIDIO_SPACY_MODEL=en_core_web_sm`). This is a small, English-only
+comparison, not a general quality benchmark; Nepali text and Nepal-specific
+identifiers will require explicit pattern recognizers and separate tests.
+
+A worker `capabilities` probe takes a median of about 358 ms wall time
+(about 117 ms inside the worker) because it starts a new Python process. Presidio
+initialisation is much more expensive: approximately 6 seconds for a one-shot
+analysis process on this machine. Later profiling integration must batch values
+into one worker invocation per profiling run rather than starting a model per
+value. These costs are documented as a synchronous prototype limitation.
+
+### Current Stage A verification
+
+- 78 core tests pass in the Sprint 1 `.venv`.
+- The real worker reports Python 3.12.10, SDV 2.2.0, CTGAN 0.13.0,
+  Presidio 2.2.366, spaCy 3.8.21 and both evaluated model versions.
+- `pip check` reports no broken requirements in `.venv-ml`.
+- The existing `.venv` still runs Python 3.15.2 with its Sprint 1 package pins;
+  no ML/NLP package was installed there.
+- No synthetic-data generation, evaluation endpoint or Stage B/C behavior is
+  implemented yet.

@@ -2,15 +2,19 @@
 
 ASDE is an academic web platform for uploading real-world tabular datasets,
 validating them, profiling their statistical structure, and preparing them for
-controlled synthetic-data research. This repository currently contains the
-**Sprint 1 backend: Backend Foundation & Data Management**.
+controlled synthetic-data research. Sprint 1 (Backend Foundation & Data
+Management) is complete. Sprint 2 Stage A adds the isolated ML/NLP environment
+and worker protocol; synthetic generation and evaluation are not implemented
+yet.
 
 > Sprint 1 does **not** generate synthetic data and does **not** run privacy
-> attacks. Those are later milestones.
+> attacks. Stage A does not add those features; it only establishes the
+> separate worker process that later stages will use.
 
 ## Current status
 
-Sprint 1 is implemented and verified:
+Sprint 1 is implemented and verified. Sprint 2 Stage A (isolated ML/NLP worker
+foundation) is also implemented:
 
 - Django 5.2 LTS + Django REST Framework backend.
 - PostgreSQL persistence with Psycopg 3.
@@ -22,8 +26,12 @@ Sprint 1 is implemented and verified:
 - Sensitive-data candidates using optional Presidio plus a documented regex and
   column-name fallback.
 - OpenAPI schema and Swagger UI.
-- Automated tests: **64 passed** in the final local run.
-- Documentation for architecture, database design, API and Sprint 1 delivery.
+- Isolated Python 3.12 ML/NLP worker with pinned dependencies, a JSON
+  request/response contract, timeouts, safe environment filtering and graceful
+  unavailability handling.
+- Automated tests: **78 passed** in the final local run.
+- Documentation for architecture, database design, API, Sprint 1 delivery and
+  Stage A environment verification.
 
 ## Feature summary
 
@@ -71,80 +79,86 @@ Sprint 1 is implemented and verified:
 
 | Layer | Technology |
 |---|---|
-| Language | Python (see environment note below) |
+| Core language | Python 3.15.2 in `.venv` |
+| ML/NLP worker language | Python 3.12.10 in `.venv-ml` |
 | Web framework | Django 5.2.20 LTS |
 | API | Django REST Framework 3.18.3 |
 | OpenAPI | drf-spectacular 0.30.0 |
 | Database | PostgreSQL with Psycopg 3 (`psycopg[binary]`) |
-| Data processing | Pandas 3.1.2, NumPy 2.5.5, SciPy 1.18.1 |
+| Core data processing | Pandas 3.1.2, NumPy 2.5.5, SciPy 1.18.1 |
+| Worker ML stack | SDV 2.2.0, CTGAN 0.13.0, PyTorch 2.15.0, scikit-learn 1.10.0 |
+| PII NLP | Microsoft Presidio 2.2.366 + spaCy 3.8.21 (isolated worker) |
+| Default spaCy model | `en_core_web_sm` 3.8.0 (LG evaluated; not default) |
 | Configuration | python-dotenv |
 | Tests | pytest 9.2.0, pytest-django 4.14.0 |
-| Optional PII NLP | Microsoft Presidio (not installed by default; see note) |
 
 ## Repository layout
 
 ```
 .
-├── apps/
-│   ├── accounts/          # registration, login, profiles, roles
-│   ├── datasets/          # metadata, upload, validation, access
-│   │   └── services/      # ingestion, schema inference, CSV validation
-│   └── profiling/         # report model, profiling engine, sensitive layer
-├── config/                # Django settings, URLs, pagination, meta views
-├── docs/                  # architecture, database, API, Sprint 1, benchmark
-├── media/datasets/        # private uploaded files (ignored except .gitkeep)
-├── tests/                 # isolated pytest suites
-├── .env.example           # documented environment template (no secrets)
-├── .env                   # local secrets, ignored by Git
-├── manage.py
-├── pytest.ini
-├── requirements.txt
-└── requirements-optional.txt
+â”œâ”€â”€ apps/
+â”‚   â”œâ”€â”€ accounts/          # registration, login, profiles, roles
+â”‚   â”œâ”€â”€ datasets/          # metadata, upload, validation, access
+â”‚   â”‚   â””â”€â”€ services/      # ingestion, schema inference, CSV validation
+â”‚   â”œâ”€â”€ ml_worker/         # subprocess client, safe environment, error contract
+â”‚   â””â”€â”€ profiling/         # report model, profiling engine, sensitive layer
+â”œâ”€â”€ config/                # Django settings, URLs, pagination, meta views
+â”œâ”€â”€ docs/                  # architecture, database, API, Sprint 1, Stage A
+â”œâ”€â”€ media/datasets/        # private uploaded files (ignored except .gitkeep)
+â”œâ”€â”€ tests/                 # isolated pytest suites and fake worker
+â”œâ”€â”€ workers/ml/            # standalone Python 3.12 JSON worker
+â”œâ”€â”€ .venv-ml/              # ignored Python 3.12 worker environment
+â”œâ”€â”€ .env.example           # documented environment template (no secrets)
+â”œâ”€â”€ .env                   # local secrets, ignored by Git
+â”œâ”€â”€ manage.py
+â”œâ”€â”€ pytest.ini
+â”œâ”€â”€ requirements.txt
+â”œâ”€â”€ requirements-ml.txt    # pinned worker dependencies
+â””â”€â”€ requirements-optional.txt  # deprecated redirect; installs nothing
 ```
 
 ## Prerequisites
 
 - Windows 10/11 with PowerShell (the project is developed and verified there).
 - PostgreSQL 14+; this checkout was verified with **PostgreSQL 18**.
-- Python 3.12 is recommended for the broader ML/synthetic-data ecosystem.
+- Python 3.15.2 for the Django core `.venv` (the existing Sprint 1 environment).
+- Python 3.12.10 for the isolated `.venv-ml` worker environment.
 - A PostgreSQL role that can create databases if you want to run the test suite.
 
-### Python version note
+### Python environment note
 
-The current `.venv` uses **Python 3.15.2**, because that is the interpreter
-available in this environment. The pinned runtime and test dependencies install
-and pass on that interpreter, but Django 5.2 LTS and the ML ecosystem are best
-supported on Python 3.12/3.13.
+ASDE deliberately uses two environments:
 
-For a new machine, prefer:
+| Environment | Python | Purpose |
+|---|---|---|
+| `.venv` | 3.15.2 | Django, DRF, Pandas 3, tests and the Sprint 1 API |
+| `.venv-ml` | 3.12.10 | SDV/CTGAN, Presidio/spaCy and future ML/NLP worker commands |
 
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-```
+SDV 2.2.0 and Presidio 2.2.366 require Python `<3.15`, and SDV requires
+`pandas<3`. They therefore cannot be installed into the existing core `.venv`.
+Do not replace, upgrade or downgrade the Sprint 1 `.venv` to solve this.
+Python 3.12 is installed alongside Python 3.15.
 
-Do not delete an existing virtual environment without a reason; the current
-checkout's `.venv` is functional.
+The worker environment is git-ignored. It must be created locally; never commit
+it.
 
 ### Presidio note
 
-Presidio is **optional and not installed in the current `.venv`**. ASDE
-automatically uses its documented regex/column-name fallback when Presidio is
-absent. The pinned optional package (`presidio-analyzer==2.2.359`) supports
-Python `>=3.9,<4.0`, including the current Python 3.15 environment, but it pulls
-in spaCy and needs a spaCy language model. Install only if you need NLP-based
-entity detection:
+Presidio is **not installed in the core `.venv`**. It lives only in `.venv-ml`.
+If the worker, Presidio, spaCy or the configured language model is unavailable,
+ASDE uses its documented regex/column-name fallback. Profiling must not fail
+because the optional NLP stack is absent.
 
-```powershell
-python -m pip install -r requirements-optional.txt
-python -m spacy download en_core_web_lg
-```
-
-Presidio remains optional. The application must not fail when it is absent.
+The default model is **`en_core_web_sm` 3.8.0**. `en_core_web_lg` 3.8.0 was also
+evaluated on representative PII examples; it did not improve detection on that
+set, used roughly three times the memory and took longer to initialise. The
+model can be changed with `ASDE_PRESIDIO_SPACY_MODEL`, but the worker must have
+that model installed. See [docs/sprint-2-stage-a.md](docs/sprint-2-stage-a.md)
+for measurements and limitations.
 
 ## Installation
+
+Core environment (existing Sprint 1 environment):
 
 ```powershell
 Set-Location "C:\Users\ACER\Desktop\Assessed Synthetic Data Exchange"
@@ -158,6 +172,36 @@ If PowerShell blocks activation:
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ```
+
+### ML/NLP worker environment
+
+Install Python 3.12.10 alongside Python 3.15 if it is not already present. This
+checkout uses an isolated user-level install at
+`%LOCALAPPDATA%\Programs\Python\Python312\python.exe`, with PATH left unchanged.
+
+```powershell
+# Confirm both interpreters are visible
+py -0p
+
+# Create the isolated worker environment; do not touch .venv
+py -3.12 -m venv .venv-ml
+.\.venv-ml\Scripts\python.exe -m pip install --upgrade pip
+.\.venv-ml\Scripts\python.exe -m pip install -r requirements-ml.txt
+
+# Selected default spaCy model (not distributed on PyPI)
+.\.venv-ml\Scripts\python.exe -m pip install `
+  https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+```
+
+Verify the worker and installed versions:
+
+```powershell
+.\.venv-ml\Scripts\python.exe -m workers.ml --help
+.\.venv\Scripts\python.exe -m pytest tests/test_ml_worker.py -q
+```
+
+`requirements-optional.txt` is deprecated and installs nothing. It remains only
+to redirect older instructions to `requirements-ml.txt`.
 
 ## Environment configuration
 
@@ -190,10 +234,15 @@ Key variables:
 | `ASDE_MAX_UPLOAD_SIZE_BYTES` | Hard upload size limit (default 25 MB). |
 | `ASDE_MAX_DATASET_RECORDS` | Maximum records (default 250,000). |
 | `ASDE_MAX_DATASET_COLUMNS` | Maximum columns (default 200). |
-| `ASDE_MAX_DATASET_CELLS` | Maximum records × columns (default 10,000,000). |
+| `ASDE_MAX_DATASET_CELLS` | Maximum records Ã— columns (default 10,000,000). |
 | `ASDE_SCHEMA_SAMPLE_ROWS` | Rows sampled for initial type inference. |
 | `ASDE_PROFILE_TOP_VALUES` | Categorical top-N value frequencies. |
 | `ASDE_ENABLE_PRESIDIO` | Opt in/out of the optional Presidio adapter. |
+| `ASDE_PRESIDIO_SPACY_MODEL` | Explicit spaCy model used by the worker (default `en_core_web_sm`). |
+| `ASDE_ML_WORKER_PYTHON` | Path to the Python 3.12 `.venv-ml` interpreter. |
+| `ASDE_ML_WORKER_TIMEOUT_SECONDS` | Per-command worker timeout (default 120 seconds). |
+| `ASDE_ML_WORKER_MAX_REQUEST_BYTES` | JSON request size limit for the worker (default 10 MB). |
+| `ASDE_ML_WORKER_MAX_RESPONSE_BYTES` | JSON response size limit for the worker (default 10 MB). |
 | `ASDE_SENSITIVE_COLUMN_RULES_JSON` | Optional JSON override for column-name classification rules. |
 | `DJANGO_SECURE_SSL_REDIRECT`, `DJANGO_SESSION_COOKIE_SECURE`, `DJANGO_CSRF_COOKIE_SECURE`, `DJANGO_SECURE_HSTS_*` | HTTPS hardening switches. |
 
@@ -202,7 +251,7 @@ Key variables:
 The application expects PostgreSQL; SQLite is intentionally not the primary
 database.
 
-### Option A — use an existing PostgreSQL server
+### Option A â€” use an existing PostgreSQL server
 
 As a PostgreSQL superuser (for example `postgres`):
 
@@ -215,7 +264,7 @@ Set `POSTGRES_PORT=5432`, `POSTGRES_DB=asde_dev`, `POSTGRES_USER=asde` and the
 password in `.env`. The `CREATEDB` privilege lets pytest-django create an
 isolated `test_asde_dev` database.
 
-### Option B — project-local PostgreSQL cluster (verification setup)
+### Option B â€” project-local PostgreSQL cluster (verification setup)
 
 The existing system PostgreSQL on port 5432 was left untouched. For verification
 I created a separate, git-ignored cluster under `.pgdata` on port **5433**. This
@@ -342,16 +391,21 @@ python -m pytest tests/test_accounts.py -q
 python -m pytest tests/test_dataset_validation.py -q
 python -m pytest tests/test_profiling.py -q
 python -m pytest tests/test_api_integration.py -q
+python -m pytest tests/test_ml_worker.py -q
 ```
 
 The tests use PostgreSQL and create an isolated test database. The database role
 therefore needs `CREATEDB` (the documented role creation grants it). Test media
 files are written to temporary directories, not the repository.
 
-Latest verified result:
+`tests/test_ml_worker.py` uses a fake worker for failure, timeout and protocol
+tests, and automatically checks the real `.venv-ml` worker when it is present.
+The full suite skips the real-worker check on machines without `.venv-ml`.
+
+Latest verified result (16 December 2026):
 
 ```text
-64 passed in 37.44s
+78 passed in 57.45s
 ```
 
 ## Security and production checklist
@@ -372,6 +426,13 @@ deployment still requires operation-specific configuration:
   Do not add one without an authorization layer.
 - Use HTTPS for token authentication; DRF tokens are bearer credentials.
 - Keep the default CSV/row/column/cell limits aligned with available memory.
+- Keep the ML/NLP worker in its isolated `.venv-ml`; do not install worker
+  packages into the core `.venv`.
+- The worker receives a minimal whitelisted environment. Do not add Django
+  secrets, database credentials or bearer tokens to that environment.
+- Worker requests and responses use server-controlled temporary JSON files.
+  Keep request/response size limits and timeouts enabled; never pass raw PII on
+  the worker command line or log it.
 - Profiling is synchronous in Sprint 1. Put a production queue in front of it
   before accepting large concurrent workloads.
 - CORS is intentionally not enabled in Sprint 1 because there is no browser
@@ -397,6 +458,10 @@ deployment still requires operation-specific configuration:
 - Cross-user dataset access returns 404 rather than revealing existence.
 - Explicit administrators (`is_staff` or ASDE `admin` role) can review all
   datasets.
+- ML/NLP worker timeout: 120 seconds per command by default.
+- Worker JSON request/response limits: 10 MB each by default.
+- Stage A exposes only the `capabilities` worker command. Generation and PII
+  analysis commands are added in later stages, with their own limits.
 
 ## Benchmark dataset
 
@@ -415,13 +480,18 @@ placement, raw-file preservation and ingestion instructions.
 
 ## Known limitations
 
-- No synthetic-data generation, privacy attacks or utility evaluation (later sprints).
+- No synthetic-data generation, privacy attacks or utility evaluation yet.
+- The Stage A ML/NLP worker is a foundation only. The existing profiling
+  sensitive-data layer still uses its in-process Presidio import and regex
+  fallback; wiring profiling to the worker is Stage C work.
 - Profiling is synchronous; no Celery/queue implementation yet.
 - No frontend or CORS configuration yet.
-- Presidio is not installed by default; the fallback detects emails, phones,
-  SSNs, UK NI numbers and US passport-like values plus column-name heuristics.
-  Names in free text require Presidio's NLP model, which needs an optional
-  install and a spaCy model.
+- Presidio is not installed in the core `.venv`; the fallback detects emails,
+  phones, SSNs, UK NI numbers and US passport-like values plus column-name
+  heuristics. Names in free text require the isolated Presidio/spaCy worker.
+- The default worker NLP model (`en_core_web_sm`) is English-only. Nepal-specific
+  identifiers and phone formats will require explicitly reviewed pattern
+  recognizers in Stage C.
 - No API rate limiting or login lockout yet; a public deployment should add
   throttling at the application or reverse-proxy layer.
 - Email uniqueness is enforced at registration/application level rather than by
@@ -441,10 +511,13 @@ placement, raw-file preservation and ingestion instructions.
 | Database connection refused | Start PostgreSQL / the project-local cluster and check host/port. |
 | `permission denied to create database` in tests | Grant `CREATEDB` to the test role. |
 | Presidio warning in logs | Expected when Presidio or its spaCy model is not installed; regex fallback is active. |
+| `ML/NLP worker environment is not available` | Check `ASDE_ML_WORKER_PYTHON`; create `.venv-ml` and install `requirements-ml.txt`. |
+| Worker reports missing spaCy model | Install the selected `en_core_web_sm-3.8.0` wheel into `.venv-ml`, or change `ASDE_PRESIDIO_SPACY_MODEL` to an installed model. |
+| Worker timeout | Raise `ASDE_ML_WORKER_TIMEOUT_SECONDS` only after checking the requested workload; NLP model loading is slower than ordinary profiling. |
 | Swagger UI assets do not load | Swagger UI loads its JavaScript from a CDN; ensure browser network access. |
 | Static/admin styles missing | Run `python manage.py collectstatic` for a production static host. |
 
 ## Project identity
 
-**ASDE — Assessed Synthetic Data Exchange**  
-**Current milestone: Sprint 1 — Backend Foundation & Data Management**
+**ASDE - Assessed Synthetic Data Exchange**
+**Current milestone: Sprint 1 complete; Sprint 2 Stage A (ML/NLP worker foundation)**

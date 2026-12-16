@@ -230,6 +230,24 @@ ASDE_PROFILE_TOP_VALUES = env_int("ASDE_PROFILE_TOP_VALUES", 5)
 ASDE_SENSITIVE_VALUE_SAMPLE_SIZE = env_int("ASDE_SENSITIVE_VALUE_SAMPLE_SIZE", 100)
 ASDE_ENABLE_PRESIDIO = env_bool("ASDE_ENABLE_PRESIDIO", True)
 
+# Isolated Python 3.12 ML/NLP worker environment. SDV and Presidio cannot be
+# installed into the Python 3.15 core `.venv`; see requirements-ml.txt.
+ASDE_ML_WORKER_PYTHON = env_path(
+    "ASDE_ML_WORKER_PYTHON",
+    BASE_DIR / ".venv-ml" / "Scripts" / "python.exe",
+)
+ASDE_ML_WORKER_TIMEOUT_SECONDS = env_int("ASDE_ML_WORKER_TIMEOUT_SECONDS", 120)
+ASDE_ML_WORKER_MAX_REQUEST_BYTES = env_int(
+    "ASDE_ML_WORKER_MAX_REQUEST_BYTES", 10 * 1024 * 1024
+)
+ASDE_ML_WORKER_MAX_RESPONSE_BYTES = env_int(
+    "ASDE_ML_WORKER_MAX_RESPONSE_BYTES", 10 * 1024 * 1024
+)
+ASDE_PRESIDIO_SPACY_MODEL = (
+    os.getenv("ASDE_PRESIDIO_SPACY_MODEL", "en_core_web_sm").strip()
+    or "en_core_web_sm"
+)
+
 # Column classification rules. These are intentionally configurable: they
 # are heuristics for manual review, not a guarantee of anonymity.
 DEFAULT_SENSITIVE_COLUMN_RULES = {

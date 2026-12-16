@@ -1,14 +1,8 @@
-# Optional sensitive-data NLP backend.
+# Deprecated.
 #
-# Presidio is not installed in the Sprint 1 virtual environment by default.
-# ASDE runs its documented regex/column-name fallback when Presidio is absent.
+# Presidio and spaCy are no longer installed into the Python 3.15 Django core
+# `.venv`. They are pinned in requirements-ml.txt and installed only into the
+# separate Python 3.12 `.venv-ml` worker environment.
 #
-# Presidio 2.2.359 supports Python >=3.9,<4.0, including the current 3.15
-# environment, but it pulls in spaCy and requires a spaCy language model.
-# Install only when NLP-based detection is needed:
-#
-#   pip install -r requirements-optional.txt
-#   python -m spacy download en_core_web_lg
-#
-# See README.md and docs/architecture.md for details.
-presidio-analyzer==2.2.359
+# This file intentionally installs nothing and is kept only to redirect old
+# instructions. See README.md and docs/architecture.md.
