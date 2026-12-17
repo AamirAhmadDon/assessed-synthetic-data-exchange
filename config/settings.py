@@ -87,6 +87,7 @@ INSTALLED_APPS = [
     "apps.accounts",
     "apps.datasets",
     "apps.evaluation",
+    "apps.exchange",
     "apps.profiling",
     "apps.synthesis",
 ]
@@ -180,9 +181,10 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "ASDE API",
     "DESCRIPTION": (
-        "Assessed Synthetic Data Exchange — Sprint 1 backend. "
-        "Upload, validate and profile tabular CSV datasets, then generate "
-        "synthetic tabular data through the isolated ML worker. Authentication "
+        "Assessed Synthetic Data Exchange — Sprint 1–3A backend. "
+        "Upload, validate and profile tabular CSV datasets, generate synthetic "
+        "tabular data through the isolated ML worker, evaluate privacy and "
+        "utility, and manage synthetic-dataset exchange requests. Authentication "
         "uses DRF token authentication (preferred for API clients) or session "
         "authentication with CSRF protection."
     ),
@@ -202,6 +204,10 @@ SPECTACULAR_SETTINGS = {
         {
             "name": "evaluation",
             "description": "Privacy and utility evaluation of synthetic datasets.",
+        },
+        {
+            "name": "exchange",
+            "description": "Exchange request and approval workflow for synthetic datasets.",
         },
     ],
 }

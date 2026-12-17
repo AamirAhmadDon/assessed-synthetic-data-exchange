@@ -1,4 +1,4 @@
-# ASDE API Documentation (Sprint 1 + Sprint 2 Stages A–D)
+# ASDE API Documentation (Sprint 1 + Sprint 2 Stages A–D + Sprint 3 Stage A)
 
 Base URL: `http://127.0.0.1:8000`
 
@@ -37,7 +37,8 @@ Unauthenticated requests to protected endpoints return **401** with
 
 ### 2.1 Pagination
 
-Dataset list responses are page-number paginated:
+List responses such as datasets, evaluations and exchange requests are
+page-number paginated:
 
 ```json
 {
@@ -128,13 +129,16 @@ standard field-error structure instead.
 | Code | Used for |
 |---|---|
 | 200 | Successful read, validation, login. |
-| 201 | Registration, upload, profiling report creation. |
-| 204 | Logout, dataset deletion. |
-| 400 | Invalid input or failed dataset validation. |
+| 201 | Registration, upload, profiling report creation, synthetic generation, evaluation and exchange request creation. |
+| 204 | Logout, dataset/synthetic deletion. |
+| 400 | Invalid input, failed dataset validation, evaluation/exchange request validation. |
 | 401 | Missing/invalid credentials or invalid login. |
-| 403 | CSRF failure for session clients, or DRF permission denial. |
-| 404 | Dataset/report not found, including cross-user access. |
+| 403 | CSRF failure for session clients, or DRF/action permission denial. |
+| 404 | Dataset/report/job/exchange request not found, including cross-user access. |
+| 409 | Evaluation conflict/not completed, synthesis conflict, or exchange-request eligibility/duplicate/state conflict. |
 | 500 | Unexpected processing failure (safe message only). |
+| 503 | ML/NLP worker or evaluation worker unavailable. |
+| 504 | ML/NLP worker or evaluation timeout. |
 
 ## 3. Accounts API
 
@@ -867,9 +871,167 @@ labels and row values are never returned. These metrics are empirical baselines
 and do not constitute an anonymity or differential-privacy certificate; see
 [sprint-2-stage-d.md](sprint-2-stage-d.md).
 
-## 8. Meta endpoints
+## 8. Exchange request API
 
-### 8.1 API root
+Sprint 3 Stage A provides a persisted request and owner/administrator decision
+workflow for another user's synthetic dataset. All endpoints require
+authentication. Request and response data contain workflow metadata only: no
+dataset contents, private file or storage path is returned. Approval stores a
+decision record only; it does **not** create download tokens/signed URLs or
+serve synthetic files (Sprint 3B).
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/exchange/requests/` | Paginated list of visible requests, newest first; supports filters. |
+| `POST` | `/api/v1/exchange/requests/` | Create a pending request for another user's eligible synthetic dataset. |
+| `GET` | `/api/v1/exchange/requests/{id}/` | Retrieve one visible request. |
+| `POST` | `/api/v1/exchange/requests/{id}/approve/` | Approve a pending request as dataset owner or explicit administrator. |
+| `POST` | `/api/v1/exchange/requests/{id}/reject/` | Reject a pending request as dataset owner or explicit administrator. |
+| `POST` | `/api/v1/exchange/requests/{id}/cancel/` | Cancel a pending request as its original requester. |
+
+### 8.1 Create an exchange request
+
+`POST /api/v1/exchange/requests/`
+
+```json
+{
+  "synthetic_dataset": "c0e6d5b8-7a53-4e60-8f8d-1a2b3c4d5e6f",
+  "justification": "Research collaboration on synthetic census data."
+}
+```
+
+- `synthetic_dataset`: required UUID string of another user's synthetic
+  dataset. Non-string/malformed identifiers return **400** field errors.
+- `justification`: optional string, trimmed, maximum 2,000 characters; blank is
+  allowed, non-string values and NUL characters are rejected.
+- Requester, owner, status, decision actor/timestamp and request ID are
+  server-controlled. Client attempts to supply them are ignored.
+- Target must exist (**404** `exchange_dataset_not_found`), must belong to
+  another user (**400** `exchange_own_dataset`) and must be eligible: the source
+  dataset is `validated`, the synthetic row/column counts are positive and the
+  private synthetic file exists (**409** `exchange_dataset_ineligible`).
+- At most one `pending` request may exist per requester and synthetic dataset
+  (**409** `exchange_duplicate_pending`). A new request is allowed after any
+  terminal decision (`approved`, `rejected`, `cancelled`).
+
+Response **201**: exchange request object with `status="pending"` and null
+decision metadata.
+
+### 8.2 List exchange requests
+
+`GET /api/v1/exchange/requests/`
+
+Response **200**: paginated list, newest first. Query parameters:
+
+| Parameter | Values | Meaning |
+|---|---|---|
+| `status` | `pending`, `approved`, `rejected`, `cancelled` | Filter by request status. |
+| `synthetic_dataset` | UUID string | Filter by target synthetic dataset. |
+| `role` | `requester`, `owner` | Restrict to requests submitted by the current user or requests for the current user's synthetic datasets. |
+| `page`, `page_size` | integers | Standard pagination (default 20, maximum 100). |
+
+Invalid filter values return **400**. A requester sees their own submitted
+requests; a dataset owner sees requests for their synthetic datasets; explicit
+administrators (`is_staff` or ASDE `admin` role) see all requests. Other users
+see an empty list, and fetching or acting on another user's request returns
+**404** to hide its existence.
+
+### 8.3 Retrieve an exchange request
+
+`GET /api/v1/exchange/requests/{id}/`
+
+Response **200**: exchange request object. Missing, malformed or non-visible
+identifiers return **404**.
+
+Exchange request object:
+
+```json
+{
+  "id": "e7d6c5b4-a392-4180-9f7e-6d5c4b3a2f10",
+  "requester": 2,
+  "requester_username": "alice",
+  "synthetic_dataset": "c0e6d5b8-7a53-4e60-8f8d-1a2b3c4d5e6f",
+  "synthetic_dataset_name": "Adult Census synthetic sample",
+  "source_dataset": "3f54f7c8-2f7a-4a4d-9d1a-3b7b3f9a1c22",
+  "owner": 3,
+  "owner_username": "bob",
+  "status": "pending",
+  "status_display": "Pending",
+  "justification": "Research collaboration on synthetic census data.",
+  "decided_by": null,
+  "decided_by_username": null,
+  "decided_at": null,
+  "created_at": "2026-12-17T11:00:00Z",
+  "updated_at": "2026-12-17T11:00:00Z"
+}
+```
+
+The detail endpoint is read-only for request metadata: `PUT`, `PATCH` and
+`DELETE` return **405**. Lifecycle changes happen only through the action
+endpoints.
+
+### 8.4 Approve or reject a pending request
+
+`POST /api/v1/exchange/requests/{id}/approve/`
+
+`POST /api/v1/exchange/requests/{id}/reject/`
+
+No request body is required; any body fields are ignored. Only the dataset
+owner or an explicit administrator may approve/reject. The transition is atomic
+and row-locked: a second/concurrent decision receives **409**
+`exchange_not_pending`. Approval re-checks synthetic-dataset eligibility and
+returns **409** `exchange_dataset_ineligible` if the source is no longer
+validated, dimensions are non-positive or the private file is missing. Rejection
+does not require eligibility re-checking.
+
+Response **200**: updated exchange request object with `status` set to
+`approved`/`rejected`, `decided_by`/`decided_by_username` set to the acting user
+and `decided_at` set. The requester trying to approve/reject their own request
+receives **403**; unrelated users receive **404**.
+
+### 8.5 Cancel a pending request
+
+`POST /api/v1/exchange/requests/{id}/cancel/`
+
+No request body is required; any body fields are ignored. Only the original
+requester may cancel. Response **200**: updated object with
+`status="cancelled"`, `decided_by`/`decided_by_username` set to the requester
+and `decided_at` set. An owner or administrator attempting to cancel a visible
+request receives **403**; another requester cannot see it and receives **404**.
+Already-decided requests return **409** `exchange_not_pending`.
+
+### 8.6 Exchange errors and decision metadata
+
+Service and lifecycle errors use a safe body:
+
+```json
+{
+  "code": "exchange_not_pending",
+  "message": "Only pending exchange requests can be approved."
+}
+```
+
+| Code | HTTP | Meaning |
+|---|---:|---|
+| `exchange_invalid_request` | 400 | Invalid service input such as invalid UUID, non-string/oversized justification or NUL characters. |
+| DRF field errors | 400 | Malformed JSON/field types or values rejected by request/filter serializers. |
+| `exchange_own_dataset` | 400 | Requester targeted a synthetic dataset they own. |
+| `exchange_permission_denied` | 403 | Service-level action authority failure; DRF object permissions may return a standard `{"detail": ...}` 403 first. |
+| `exchange_dataset_not_found` | 404 | Target synthetic dataset does not exist on creation. |
+| `exchange_not_found` | 404 | Exchange request missing, malformed or hidden from the actor. |
+| `exchange_dataset_ineligible` | 409 | Target dataset ineligible on creation or approval re-check. |
+| `exchange_duplicate_pending` | 409 | A pending request already exists for this requester and synthetic dataset. |
+| `exchange_not_pending` | 409 | Request is already approved/rejected/cancelled and cannot be transitioned. |
+
+All three terminal transitions record the acting user in `decided_by` and the
+decision time in `decided_at`; cancellation records the requester. Terminal
+records are immutable through the API. If the decision actor user is later
+deleted, `decided_by` becomes null while the terminal status and `decided_at`
+remain. OpenAPI documents all five paths under the `exchange` tag.
+
+## 9. Meta endpoints
+
+### 9.1 API root
 
 `GET /api/v1/` — public.
 
@@ -885,11 +1047,12 @@ and do not constitute an anonymity or differential-privacy certificate; see
     "me": "http://127.0.0.1:8000/api/v1/accounts/me/"
   },
   "datasets": "http://127.0.0.1:8000/api/v1/datasets/",
-  "evaluations": "http://127.0.0.1:8000/api/v1/evaluations/"
+  "evaluations": "http://127.0.0.1:8000/api/v1/evaluations/",
+  "exchange_requests": "http://127.0.0.1:8000/api/v1/exchange/requests/"
 }
 ```
 
-### 8.2 Health check
+### 9.2 Health check
 
 `GET /api/v1/health/` — public.
 
@@ -905,7 +1068,7 @@ Database failure **503**:
 {"status": "unavailable", "database": "unavailable"}
 ```
 
-### 8.3 OpenAPI and Swagger
+### 9.3 OpenAPI and Swagger
 
 - `GET /api/schema/` — OpenAPI 3 YAML. Use `?format=json` for JSON.
 - `GET /api/docs/` — Swagger UI (loads assets from a CDN).
@@ -916,7 +1079,7 @@ Generate and validate the schema without running a server:
 python manage.py spectacular --validate --file "$env:TEMP\asde-openapi.yaml"
 ```
 
-## 9. End-to-end example
+## 10. End-to-end example
 
 ```powershell
 $base = "http://127.0.0.1:8000"
@@ -984,7 +1147,7 @@ Session clients must first obtain a CSRF cookie and send the token:
 
 Token authentication is simpler for scripts and does not need CSRF.
 
-## 10. Limits and permissions summary
+## 11. Limits and permissions summary
 
 | Limit | Default |
 |---|---|
@@ -1011,6 +1174,8 @@ Token authentication is simpler for scripts and does not need CSRF.
 | Evaluation DCR sample per dataset | 1,000 rows |
 | Evaluation DCR near-duplicate threshold | 0.05 scaled Euclidean distance |
 | Evaluation timeout | 300 seconds (synchronous) |
+| Exchange request justification | 2,000 characters (optional, trimmed) |
+| Pending exchange requests per requester and synthetic dataset | 1 |
 | List page size | 20 (max 100) |
 
 | Resource | Permission |
@@ -1022,4 +1187,8 @@ Token authentication is simpler for scripts and does not need CSRF.
 | Profiling create/read | Owner or staff/admin |
 | Synthetic list/create/retrieve/delete/download | Source/output owner or staff/admin |
 | Evaluation create/list-for-synthetic/results/status/list | Source/output/evaluation owner or staff/admin |
+| Exchange request create | Authenticated; target must be another user's eligible synthetic dataset |
+| Exchange request list/detail | Requester, dataset owner or staff/admin (unrelated users get empty list/404) |
+| Exchange request approve/reject | Synthetic dataset owner or staff/admin |
+| Exchange request cancel | Original requester only |
 | Admin site | Django staff/superuser |

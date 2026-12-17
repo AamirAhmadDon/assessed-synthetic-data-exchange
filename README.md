@@ -3,22 +3,26 @@
 ASDE is an academic web platform for uploading real-world tabular datasets,
 validating them, profiling their statistical structure, generating synthetic
 tabular data through an isolated ML environment, and evaluating utility and
-privacy risk empirically. Sprint 1 (Backend Foundation & Data Management) is
-complete. Sprint 2 Stage A adds the isolated ML/NLP environment and worker
-protocol; Stage B adds SDV-based synthetic generation; Stage C adds worker-based
-Presidio PII detection with reviewed Nepal-specific recognizers; Stage D adds
-bounded statistical-utility, TSTR, membership-inference distinguishability and
-distance-to-closest-record (DCR) evaluation.
+privacy risk empirically, and managing access requests for sharing synthetic
+datasets. Sprint 1 (Backend Foundation & Data Management) is complete. Sprint 2
+Stage A adds the isolated ML/NLP environment and worker protocol; Stage B adds
+SDV-based synthetic generation; Stage C adds worker-based Presidio PII detection
+with reviewed Nepal-specific recognizers; Stage D adds bounded
+statistical-utility, TSTR, membership-inference distinguishability and
+distance-to-closest-record (DCR) evaluation. Sprint 3 Stage A adds the persisted
+synthetic-dataset exchange request and owner/administrator decision workflow.
 
 > Sprint 1 does **not** generate synthetic data and does **not** run privacy
 > attacks. Stage B generates synthetic CSVs, but it does **not** claim they are
 > anonymous. Stage C detects PII candidates for manual review; it is not an
 > anonymisation guarantee. Stage D produces empirical aggregate metrics; its MIA
 > and DCR results are baselines, not formal anonymity or non-membership proofs.
+> Sprint 3 Stage A records exchange requests and decisions only; approval does
+> **not** yet deliver a dataset download, signed URL or access token (Sprint 3B).
 
 ## Current status
 
-Sprint 1 and Sprint 2 Stages A–D are implemented and verified:
+Sprint 1, Sprint 2 Stages A–D and Sprint 3 Stage A are implemented and verified:
 
 - Django 5.2 LTS + Django REST Framework backend.
 - PostgreSQL persistence with Psycopg 3.
@@ -41,10 +45,14 @@ Sprint 1 and Sprint 2 Stages A–D are implemented and verified:
   source using statistical utility, TSTR classification/regression, a
   membership-inference distinguishability baseline and DCR, with persisted
   status/results, ownership isolation and bounded worker execution.
-- Automated tests: **261 passed** in the final local run.
+- Persisted exchange requests for another user's synthetic dataset with
+  pending/approved/rejected/cancelled lifecycle, requester/owner/admin access
+  rules, justification, decision actor/timestamp, database constraints,
+  transactional row locking and paginated/filterable API endpoints.
+- Automated tests: **319 passed** in the final local run (see
+  [Running tests](#running-tests) for the exact verification output).
 - Documentation for architecture, database design, API, Sprint 1 delivery,
-  Stage A verification, Stage B generation, Stage C PII detection and Stage D
-  privacy/utility evaluation.
+  Sprint 2 Stages A–D and Sprint 3 Stage A exchange requests.
 
 ## Feature summary
 
@@ -130,6 +138,37 @@ Sprint 1 and Sprint 2 Stages A–D are implemented and verified:
   distinguishability classifier and DCR is an encoded, sampled nearest-neighbor
   measure. Neither is a formal anonymity or differential-privacy guarantee.
 
+### Exchange requests (Sprint 3A)
+
+- Persisted `ExchangeRequest` with UUID identity, requester, target synthetic
+  dataset, owner snapshot, status (`pending`, `approved`, `rejected`,
+  `cancelled`), optional justification (maximum 2,000 characters), decision
+  actor/timestamp and created/updated timestamps.
+- Creation is limited to another user's eligible synthetic dataset: the target
+  must exist, the source dataset must be `validated`, the synthetic dimensions
+  must be non-empty and the private synthetic file must exist.
+- Lifecycle API: create/list, retrieve, approve, reject and cancel under
+  `/api/v1/exchange/requests/`; list results are paginated newest-first and
+  support `status`, `synthetic_dataset` and `role` (`requester`/`owner`)
+  filters.
+- Visibility: a requester sees their own requests, a dataset owner sees
+  requests for their synthetic datasets, and explicit administrators see all.
+  Unrelated users receive **404** to hide existence.
+- Actions: only the dataset owner or an explicit administrator may
+  approve/reject; only the original requester may cancel. Completed decisions
+  are immutable and return **409**.
+- Integrity: database check constraints enforce valid statuses, requester
+  different from owner and consistent decision metadata; a partial unique
+  constraint allows at most one pending request per requester and synthetic
+  dataset while allowing a new request after a terminal decision. Lifecycle
+  transitions use atomic row locking (`select_for_update`) so concurrent
+  decisions produce exactly one success.
+- Clients cannot forge requester, owner, status, decision actor/timestamp or
+  request IDs; those fields are server-controlled.
+- **Stage 3A boundary:** approval stores an authorization record only. It does
+  not create download tokens or signed URLs, serve synthetic file bytes or add
+  an audit dashboard; download delivery and audit infrastructure are Sprint 3B.
+
 ## Technology stack
 
 | Layer | Technology |
@@ -156,6 +195,7 @@ Sprint 1 and Sprint 2 Stages A–D are implemented and verified:
 â”‚   â”œâ”€â”€ datasets/          # metadata, upload, validation, access
 â”‚   â”‚   â””â”€â”€ services/      # ingestion, schema inference, CSV validation
 â”‚   â”œâ”€â”€ evaluation/        # privacy/utility jobs, API, worker evaluation service
+â”‚   â”œâ”€â”€ exchange/          # exchange requests, lifecycle services, access rules
 â”‚   â”œâ”€â”€ ml_worker/         # subprocess client, safe environment, error contract
 â”‚   â”œâ”€â”€ profiling/         # report model, profiling engine, sensitive layer
 â”‚   â””â”€â”€ synthesis/         # generated datasets, API, worker generation service
@@ -483,6 +523,7 @@ python -m pytest tests/test_ml_worker.py -q
 python -m pytest tests/test_pii_detection.py -q
 python -m pytest tests/test_synthesis.py -q
 python -m pytest tests/test_evaluation.py -q
+python -m pytest tests/test_exchange.py -q
 ```
 
 The tests use PostgreSQL and create an isolated test database. The database role
@@ -500,13 +541,20 @@ and runs real Gaussian Copula/CTGAN smoke tests when `.venv-ml` exists.
 `tests/test_evaluation.py` covers deterministic service/API persistence,
 validation, failure/timeout/cleanup modes, sensitive-data prevention, worker
 payload validation and real `.venv-ml` statistical/TSTR/MIA/DCR smoke tests.
+`tests/test_exchange.py` covers model/database constraints, creation
+validation and eligibility, ownership/admin authorization and 404 hiding,
+lifecycle transitions, forged-field rejection, list filtering/pagination,
+error mapping, schema documentation and concurrent create/decision races.
 The full suite skips the real-worker checks on machines without `.venv-ml`.
 
 Latest verified result (17 December 2026):
 
 ```text
-261 passed in 269.99s (0:04:29) — 0 failed, 0 skipped
+319 passed in 272.38s (0:04:32) — 0 failed, 0 skipped
 ```
+
+The exact timing and command results are recorded in
+[docs/sprint-3-stage-a.md](docs/sprint-3-stage-a.md).
 
 ## Security and production checklist
 
@@ -545,6 +593,10 @@ deployment still requires operation-specific configuration:
   validated aggregate metrics, controlled warnings and safe numeric dotted
   engine versions (for example `1.10.0` or `3.12.10`).
   Keep `ASDE_EVALUATION_*` limits and timeout aligned with available memory/CPU.
+- Exchange requests store metadata only; approval is not a download grant in
+  Sprint 3A. Sprint 3B delivery must re-check approved status and authorization,
+  keep files private and never expose storage paths or signed URLs prematurely.
+  Lifecycle updates must keep row locking and database constraints enabled.
 - A synthetic CSV is not automatically anonymous, and Stage D evaluation is not
   a formal anonymity proof. MIA is a single distinguishability baseline and DCR
   is an encoded, sampled nearest-neighbor measure; do not publish or describe a
@@ -594,6 +646,15 @@ deployment still requires operation-specific configuration:
 - Evaluation truncation/sample caps are reported in job `metadata.warnings`;
   DCR near-duplicate counts use a fixed 0.05 scaled-distance threshold recorded
   in the result, and exact matches compare canonical raw row keys.
+- Exchange request justification: optional, trimmed, maximum 2,000 characters;
+  NUL and non-string values are rejected. At most one pending request exists per
+  requester and synthetic dataset; after a terminal decision a new request may
+  be submitted. Terminal decisions are immutable and record actor/timestamp
+  (cancellation records the requester as actor). Deleting a dataset, synthetic
+  dataset, requester or owner cascades to requests; deleting a decision actor
+  sets `decided_by` to null while retaining the terminal status and timestamp.
+- Approval in Sprint 3A does not serve files or issue download tokens/signed
+  URLs; those belong to Sprint 3B.
 - Worker commands: `capabilities`, `evaluate`, `generate` and `pii` (worker
   version `0.4.0`, protocol version 1).
 
@@ -614,10 +675,19 @@ placement, raw-file preservation and ingestion instructions.
 - [Sprint 2 Stage B — synthetic generation](docs/sprint-2-stage-b.md)
 - [Sprint 2 Stage C — worker-based PII detection](docs/sprint-2-stage-c.md)
 - [Sprint 2 Stage D — privacy and utility evaluation](docs/sprint-2-stage-d.md)
+- [Sprint 3 Stage A — exchange request workflow](docs/sprint-3-stage-a.md)
 - [Adult Census benchmark instructions](docs/benchmark-dataset.md)
 
 ## Known limitations
 
+- Sprint 3 Stage A implements the exchange request and owner/administrator
+  decision workflow only. There is no approved-request download endpoint,
+  download token/signed URL, audit log/dashboard, notification, bulk action,
+  request expiry or frontend in Stage A; those remain future work (Sprint 3B).
+  Approving a request does not change synthetic dataset visibility or download
+  access.
+- Exchange requests record the owner at creation as a snapshot. Dataset/synthetic
+  uploads remain owner-scoped; there is no ownership-transfer API in Stage A.
 - Evaluation is empirical and bounded, not a formal privacy guarantee. MIA is a
   single non-adaptive logistic-regression distinguishability baseline (source
   rows vs synthetic rows) and does not model adaptive attackers, shadow models
@@ -689,4 +759,4 @@ placement, raw-file preservation and ingestion instructions.
 ## Project identity
 
 **ASDE - Assessed Synthetic Data Exchange**
-**Current milestone: Sprint 1 complete; Sprint 2 Stages A–D implemented (worker, synthetic generation, PII detection, privacy/utility evaluation)**
+**Current milestone: Sprint 1 complete; Sprint 2 Stages A–D implemented; Sprint 3 Stage A exchange request workflow implemented**

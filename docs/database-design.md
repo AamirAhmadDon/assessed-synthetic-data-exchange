@@ -1,13 +1,14 @@
-# ASDE Database Design (Sprint 1 + Sprint 2 Stages A–D)
+# ASDE Database Design (Sprint 1 + Sprint 2 Stages A–D + Sprint 3 Stage A)
 
 ## 1. Overview
 
 Sprint 1 uses **PostgreSQL** as the system of record for accounts, dataset
 metadata and profiling reports. Stage B adds generated-dataset provenance
-metadata and Stage D adds persisted evaluation jobs with aggregate metrics.
-Uploaded CSV bytes and temporary evaluation input copies are deliberately
-**not** stored in the database; uploaded/generated CSVs live in private Django
-file storage and are referenced by a relative path.
+metadata, Stage D adds persisted evaluation jobs with aggregate metrics, and
+Sprint 3 Stage A adds persisted exchange requests and owner/administrator
+decisions. Uploaded CSV bytes and temporary evaluation input copies are
+deliberately **not** stored in the database; uploaded/generated CSVs live in
+private Django file storage and are referenced by a relative path.
 
 Design goals:
 
@@ -29,6 +30,10 @@ erDiagram
     AUTH_USER ||--o{ EVALUATION_EVALUATIONJOB : "owns"
     DATASETS_DATASET ||--o{ EVALUATION_EVALUATIONJOB : "source"
     SYNTHESIS_SYNTHETICDATASET ||--o{ EVALUATION_EVALUATIONJOB : "evaluated in"
+    AUTH_USER ||--o{ EXCHANGE_EXCHANGEREQUEST : "requests"
+    AUTH_USER ||--o{ EXCHANGE_EXCHANGEREQUEST : "owns"
+    AUTH_USER |o--o{ EXCHANGE_EXCHANGEREQUEST : "decides"
+    SYNTHESIS_SYNTHETICDATASET ||--o{ EXCHANGE_EXCHANGEREQUEST : "requested in"
 
     AUTH_USER {
         int id PK
@@ -117,6 +122,19 @@ erDiagram
         int duration_ms
         timestamp created_at
         timestamp updated_at
+    }
+
+    EXCHANGE_EXCHANGEREQUEST {
+        uuid id PK
+        int requester_id FK
+        uuid synthetic_dataset_id FK
+        int owner_id FK
+        varchar status
+        text justification
+        int decided_by_id FK
+        timestamptz decided_at
+        timestamptz created_at
+        timestamptz updated_at
     }
 ```
 
@@ -307,6 +325,44 @@ ForeignKey indexes are also created by Django. Deleting a source dataset,
 synthetic dataset or user cascades to evaluation rows. No source or synthetic
 rows, category labels, raw values, worker stderr or internal paths are stored in
 `evaluation_evaluationjob`.
+
+### 3.7 `exchange_exchangerequest`
+
+Persisted request for access to another user's synthetic dataset and its
+owner/administrator decision metadata. No dataset contents, files or internal
+paths are stored.
+
+| Column | Type | Constraints / notes |
+|---|---|---|
+| `id` | uuid PK | `uuid4`, non-sequential public identifier. |
+| `requester_id` | int | `NOT NULL`, FK → `auth_user(id)` `ON DELETE CASCADE`, related name `exchange_requests`. |
+| `synthetic_dataset_id` | uuid | `NOT NULL`, FK → `synthesis_syntheticdataset(id)` `ON DELETE CASCADE`, related name `exchange_requests`. |
+| `owner_id` | int | `NOT NULL`, FK → `auth_user(id)` `ON DELETE CASCADE`, related name `owned_exchange_requests`. Snapshot of `synthetic_dataset.source_dataset.owner` at request creation. |
+| `status` | varchar(20) | Indexed. Choices `pending`, `approved`, `rejected`, `cancelled`; default `pending`. |
+| `justification` | text | `NOT NULL`, blank allowed; optional, trimmed, maximum 2,000 characters (enforced by serializer/service and model validation). |
+| `decided_by_id` | int | Nullable FK → `auth_user(id)` `ON DELETE SET NULL`, related name `exchange_decisions`. Actor for terminal decision (owner/admin for approve/reject, requester for cancel). |
+| `decided_at` | timestamptz | Null while pending; set for terminal decisions. |
+| `created_at` | timestamptz | Indexed; default ordering is newest first. |
+| `updated_at` | timestamptz | Updated automatically. |
+
+Indexes and constraints:
+
+| Name | Columns / definition | Purpose |
+|---|---|---|
+| `exchange_exchangerequest_pkey` | `id` | Primary key. |
+| `exreq_requester_created_idx` | `requester_id`, `created_at DESC` | Requester's request list ordered by recency. |
+| `exreq_owner_created_idx` | `owner_id`, `created_at DESC` | Incoming requests for an owner's synthetic datasets. |
+| `exreq_synthetic_created_idx` | `synthetic_dataset_id`, `created_at DESC` | Requests for one synthetic dataset. |
+| `exchange_valid_status` | `CHECK (status IN ('pending','approved','rejected','cancelled'))` | Only supported lifecycle statuses. |
+| `exchange_requester_not_owner` | `CHECK (requester_id <> owner_id)` | A user cannot request access to their own dataset. |
+| `exchange_decision_consistent` | `CHECK ((status='pending' AND decided_at IS NULL AND decided_by_id IS NULL) OR (status<>'pending' AND decided_at IS NOT NULL))` | Pending rows have no decision metadata; terminal rows have a decision timestamp. `decided_by_id` may become null after actor deletion. |
+| `exchange_unique_pending` | `UNIQUE (requester_id, synthetic_dataset_id) WHERE status='pending'` | At most one pending request per requester and synthetic dataset; permits a new request after any terminal decision. |
+
+ForeignKey indexes are also created by Django. Deleting a requester, owner,
+synthetic dataset or its source dataset cascades to exchange requests. Deleting
+the decision actor sets `decided_by_id` to null while preserving the terminal
+status and `decided_at`. No delete endpoint is exposed for exchange requests in
+Stage 3A.
 
 ## 4. JSON document shapes
 
@@ -800,26 +856,53 @@ unavailable/timeout/failure and invalid worker output transition it to `failed`
 with a safe `failure_code`/`failure_message`. Failed jobs remain visible in the
 API but `GET .../results/` returns 409 `evaluation_not_completed`.
 
-### 5.4 Deletion
+### 5.4 Exchange request status
 
-`Dataset.delete()` cascades to all `ProfilingReport`, `SyntheticDataset` and
-`EvaluationJob` rows (as source). Deleting a `SyntheticDataset` cascades to its
-`EvaluationJob` rows. The source file and generated files are removed after the
-surrounding transaction commits, so a rolled-back deletion does not destroy
-files. If database persistence of a new synthetic row fails after its file is
-written, the service idempotently removes the uncommitted candidate file.
-Deleting a user cascades to their datasets, reports, generated rows, evaluation
-jobs and API tokens.
+```text
+request validation succeeds -> pending
+pending --(owner or admin approves)--> approved
+pending --(owner or admin rejects)--> rejected
+pending --(requester cancels)--> cancelled
+```
 
-### 5.5 Retention
+Only `pending` requests can transition. Every terminal transition sets
+`status`, `decided_by` (owner/admin for approve/reject, requester for cancel)
+and `decided_at` atomically inside `transaction.atomic()` with a row lock
+(`SELECT ... FOR UPDATE`). Terminal decisions are immutable and subsequent
+action attempts return 409 `exchange_not_pending`. Because the partial unique
+constraint applies only to `pending`, a requester may create a new pending
+request after a previous request is approved, rejected or cancelled.
+Approval re-checks synthetic-dataset eligibility and returns 409 if the source
+is no longer validated, dimensions are non-empty or the private file is
+missing. No row is created when request/eligibility validation fails.
 
-- Dataset rows, reports, synthetic datasets and evaluation jobs persist until
-  the owner or an administrator deletes the relevant dataset or user.
+### 5.5 Deletion
+
+`Dataset.delete()` cascades to all `ProfilingReport`, `SyntheticDataset`,
+`EvaluationJob` (as source) and `ExchangeRequest` (through synthetic datasets)
+rows. Deleting a `SyntheticDataset` cascades to its `EvaluationJob` and
+`ExchangeRequest` rows. Deleting a requester or dataset owner cascades to their
+exchange requests; deleting a decision actor sets `decided_by_id` to null while
+preserving the terminal status and `decided_at`. The source file and generated
+files are removed after the surrounding transaction commits, so a rolled-back
+deletion does not destroy files. If database persistence of a new synthetic row
+fails after its file is written, the service idempotently removes the
+uncommitted candidate file. Deleting a user cascades to their datasets,
+reports, generated rows, evaluation jobs, exchange requests and API tokens.
+
+### 5.6 Retention
+
+- Dataset rows, reports, synthetic datasets, evaluation jobs and exchange
+  requests persist until the owner or an administrator deletes the relevant
+  dataset or user.
 - Refusing a structurally invalid upload deletes both its row and its stored
   file; invalid files are not retained.
 - Reports are immutable snapshots; re-profiling appends rather than overwrites.
 - Evaluation jobs are append-only; each evaluation request creates a new row.
   Temporary evaluation input copies are deleted at the end of the run.
+- Exchange requests are append-only records whose only updates are pending →
+  terminal decision transitions; terminal decisions are not editable via the
+  API. There is no exchange-request delete endpoint in Stage 3A.
 
 ## 6. Access-control model
 
@@ -830,8 +913,15 @@ jobs and API tokens.
 - Evaluation job queries are scoped by `owner = request.user` (copied from the
   source dataset owner at creation); creating an evaluation also requires access
   to the synthetic dataset and its source.
+- Exchange request queries are scoped to `requester = request.user OR owner =
+  request.user`; explicit administrators see all requests. Only the requester
+  may cancel, and only the owner or an explicit administrator may approve or
+  reject. Creating a request requires the target synthetic dataset to exist and
+  to be owned by another user (the ability to request access does not grant
+  visibility of the synthetic dataset record or its file).
 - Staff users (`is_staff`) and users with the ASDE `admin` role may access all
-  datasets, synthetic datasets and evaluation jobs through the API.
+  datasets, synthetic datasets, evaluation jobs and exchange requests through
+  the API.
 - Cross-user access returns **404**, not 403, to avoid disclosing existence.
 - The object permission class documents intent, while the queryset scoping is
   the enforcing mechanism.
@@ -843,7 +933,8 @@ jobs and API tokens.
   `apps/datasets/migrations/0001_initial.py`,
   `apps/profiling/migrations/0001_initial.py`,
   `apps/synthesis/migrations/0001_initial.py`,
-  `apps/evaluation/migrations/0001_initial.py`, plus Django/DRF built-ins.
+  `apps/evaluation/migrations/0001_initial.py`,
+  `apps/exchange/migrations/0001_initial.py`, plus Django/DRF built-ins.
 - Apply with `python manage.py migrate`.
 - Verify no model drift with `python manage.py makemigrations --check --dry-run`.
 - JSON columns use PostgreSQL `jsonb`, queried via Django `JSONField`.

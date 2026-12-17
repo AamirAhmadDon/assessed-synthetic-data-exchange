@@ -1,4 +1,4 @@
-# ASDE Architecture (Sprint 1 + Sprint 2 Stages A–D)
+# ASDE Architecture (Sprint 1 + Sprint 2 Stages A–D + Sprint 3 Stage A)
 
 ## 1. Scope
 
@@ -19,11 +19,17 @@ context-gated PAN recognizers, with bounded sampling and safe fallback. Stage D
 adds privacy and utility evaluation: bounded statistical utility, TSTR,
 membership-inference distinguishability baseline and distance-to-closest-record
 metrics persisted as evaluation jobs and served through authenticated APIs.
+Sprint 3 Stage A adds the persisted exchange request and owner/administrator
+decision workflow for another user's synthetic dataset: request creation,
+visibility scoping, approval/rejection/cancellation, database constraints and
+atomic row-locked transitions.
 
 Stage D evaluation is empirical and bounded. It does **not** provide formal
 differential privacy, an adaptive membership-inference attack framework, or an
-anonymity certificate. Dataset exchange workflows remain outside the implemented
-scope.
+anonymity certificate. Sprint 3 Stage A records exchange-request metadata and
+decisions only: approval does **not** grant file download access by itself.
+Download delivery, short-lived tokens/signed URLs, audit dashboards,
+notifications and frontend/deployment work remain outside Stage 3A (Sprint 3B).
 
 ## 2. High-level architecture
 
@@ -38,17 +44,19 @@ flowchart LR
         ProfileAPI[Profiling API<br/>POST / GET]
         SynthesisAPI[Synthesis API<br/>generate / list / download / delete]
         EvaluationAPI[Evaluation API<br/>create / list / status / results]
+        ExchangeAPI[Exchange API<br/>create / list / detail / approve / reject / cancel]
         Ingest[Ingestion service]
         Validator[CSV validator]
         Engine[Profiling engine]
         Sensitive[Sensitive-data layer]
         Generation[Generation service]
         Evaluation[Evaluation service]
+        Exchange[Exchange request service]
         Access[Ownership access helpers]
         ORM[Django ORM]
     end
 
-    DB[(PostgreSQL<br/>metadata, reports, users, generated + evaluation metadata)]
+    DB[(PostgreSQL<br/>metadata, reports, users, generated + evaluation + exchange metadata)]
     Files[(Private file storage<br/>original + generated CSV bytes)]
     MLWorker[[Isolated ML/NLP worker<br/>Python 3.12 .venv-ml<br/>SDV / Presidio / spaCy / phonenumbers / scikit-learn]]
 
@@ -57,12 +65,14 @@ flowchart LR
     Client -->|JSON| ProfileAPI
     Client -->|JSON| SynthesisAPI
     Client -->|JSON| EvaluationAPI
+    Client -->|JSON| ExchangeAPI
     Docs -->|OpenAPI| Client
 
     DatasetAPI --> Access
     ProfileAPI --> Access
     SynthesisAPI --> Access
     EvaluationAPI --> Access
+    ExchangeAPI --> Access
     DatasetAPI --> Ingest
     Ingest --> Validator
     Ingest --> Files
@@ -80,6 +90,8 @@ flowchart LR
     Evaluation -->|evaluate command| MLWorker
     Evaluation --> Files
     Evaluation --> ORM
+    ExchangeAPI --> Exchange
+    Exchange --> ORM
     Auth --> ORM
     ORM --> DB
 ```
@@ -92,8 +104,12 @@ Key boundaries:
   provenance to their source dataset.**
 - **Evaluation jobs store aggregate metrics and safe metadata only, with
   provenance to both source and synthetic datasets.**
-- Views are thin; validation, profiling, generation and evaluation live in
-  reusable service modules.
+- **Exchange requests store workflow metadata and decisions only, with
+  provenance to the requester, target synthetic dataset and owner snapshot; no
+  dataset contents, files or internal paths are stored or returned.** Approval
+  is an authorization record only in Sprint 3A and does not serve files.
+- Views are thin; validation, profiling, generation, evaluation and exchange
+  lifecycle rules live in reusable service modules.
 - The profiling engine knows nothing about HTTP serializers.
 - Sensitive-data analysis is isolated from statistical profiling and, when
   fallback is enabled (the default), degrades gracefully when the PII worker or
@@ -177,6 +193,23 @@ modifying the credential model.
 - API views/serializers: create/list evaluations for a synthetic dataset,
   list current user's jobs, retrieve status/metadata and retrieve results.
 
+### `apps.exchange`
+
+- `ExchangeRequest`: UUID identity, requester, target synthetic dataset, owner
+  snapshot, status (`pending`, `approved`, `rejected`, `cancelled`),
+  justification, decision actor/timestamp and created/updated timestamps.
+- `access.py`: single source of truth for visibility (requesters see their own
+  requests, owners see requests for their synthetic datasets, explicit
+  administrators see all) and validated list filters (`status`,
+  `synthetic_dataset`, `role`).
+- `permissions.py`: object-level participant/owner-or-admin/requester checks
+  matching the service enforcement.
+- `services/requests.py`: creation validation/eligibility, duplicate-pending
+  protection and atomic `select_for_update` lifecycle transitions.
+- `exceptions.py`: safe structured error codes and API status mapping.
+- API views/serializers/urls: create/list, retrieve, approve, reject and cancel
+  under `/api/v1/exchange/requests/`, with OpenAPI `exchange` tag.
+
 ### `apps.ml_worker`
 
 This is a non-Django Python package (no models, migrations or INSTALLED_APPS
@@ -226,6 +259,8 @@ command-specific.
   and CTGAN epoch/batch bounds.
 - Evaluation timeout, input-byte/row caps, TSTR/MIA/DCR sample caps and OpenAPI
   evaluation tag.
+- Exchange-request route registration, API-root entry and OpenAPI `exchange`
+  tag.
 
 ## 4. Data ingestion workflow
 
@@ -470,6 +505,27 @@ persists `completed` with aggregate metrics or `failed` with a safe failure
 code/message. Request-validation errors create no row. `pending` is reserved in
 the model for a future asynchronous queue.
 
+Exchange requests have an explicit decision lifecycle:
+
+```text
+request validation (before row creation)
+  |-- invalid/own/ineligible/duplicate --> 400/404/409, no row created
+  |
+  +--> pending
+         |-- owner or admin approves --> approved (decided_by, decided_at set)
+         |-- owner or admin rejects  --> rejected (decided_by, decided_at set)
+         +-- requester cancels       --> cancelled (decided_by=requester, decided_at set)
+
+terminal states are immutable; a new request may be created after any terminal state
+```
+
+All transitions acquire a row lock inside `transaction.atomic()`, verify actor
+visibility and action authority, require `pending`, and persist status plus
+decision actor/timestamp. Concurrent decisions therefore produce one success
+and `409 exchange_not_pending` for the others. A partial unique constraint
+prevents duplicate pending requests per requester and synthetic dataset and is
+also the backstop for concurrent creation.
+
 ### Authentication and authorization
 
 - Authentication: `TokenAuthentication` for API clients and
@@ -482,8 +538,13 @@ the model for a future asynchronous queue.
 - Synthetic dataset visibility is derived from `source_dataset.owner`.
 - Evaluation job ownership is inherited from the source dataset owner and
   stored explicitly on the job; explicit administrators can review all jobs.
+- Exchange request visibility: requesters see requests they submitted, owners
+  see requests for their synthetic datasets and explicit administrators see all.
+  Only the owner or an explicit administrator may approve/reject; only the
+  requester may cancel. Unrelated users receive 404, and requesters trying to
+  approve/reject or owners trying to cancel their visible request receive 403.
 - Unauthorized cross-user access returns 404 to avoid revealing that another
-  user's dataset, synthetic output or evaluation exists.
+  user's dataset, synthetic output, evaluation or exchange request exists.
 - Uploaded files are never exposed through `MEDIA_URL`; there is no unauthenticated
   file-serving route.
 
@@ -503,6 +564,12 @@ the model for a future asynchronous queue.
   `evaluation_timeout` (504). The results endpoint returns 409
   `evaluation_not_completed` until a job completes. Worker details, internal
   paths and source values are never returned.
+- Exchange failures use safe `code`/`message` bodies: `exchange_invalid_request`
+  and `exchange_own_dataset` (400), `exchange_permission_denied` (403),
+  `exchange_not_found` and `exchange_dataset_not_found` (404),
+  `exchange_dataset_ineligible`, `exchange_duplicate_pending` and
+  `exchange_not_pending` (409). Internal details, dataset paths and unrelated
+  request data are never returned.
 - Serializer field errors follow standard DRF structure for malformed requests.
 
 ## 7. Configuration and operational decisions
@@ -522,12 +589,18 @@ the model for a future asynchronous queue.
 | Presidio optional | Optional NLP dependencies must not break ingestion. |
 | Bounded synchronous evaluation | Gives immediate deterministic metrics and persists failures while keeping CPU/memory/time bounded; a queue is future work. |
 | Aggregate-only evaluation results | Prevents raw source values or category labels from entering JSON persistence, logs or API responses. |
+| Exchange owner snapshot | Records the dataset owner at request creation explicitly for owner-scoped visibility and decisions. |
+| Partial unique pending constraint | Prevents duplicate pending requests at the database level while allowing a fresh request after rejected/cancelled/approved decisions. |
+| Stage 3A approval metadata only | Keeps request/decision workflow separate from Sprint 3B download delivery, tokens and audit infrastructure. |
 
 ## 8. Extension points for Sprint 2+
 
 - Add a task queue (Celery/RQ) for asynchronous validation, profiling,
   generation and evaluation.
 - Add a source-dataset download endpoint with authorization and audit logging.
+- Add Sprint 3B approved-exchange download delivery (authorized owner/requester
+  delivery checks, short-lived tokens or signed URLs, audit logs), notifications,
+  request expiry and moderation dashboards.
 - Add explicit dataset versioning or immutable file replacement.
 - Add generated-dataset re-profiling/preview workflows and job status.
 - Extend evaluation with additional privacy attacks (shadow-model MIA,
@@ -963,3 +1036,71 @@ into API responses or logs.
   worker smoke tests skip when `.venv-ml` is absent.
 - Detailed API examples, tests and limitations are in
   [sprint-2-stage-d.md](sprint-2-stage-d.md).
+
+## 13. Sprint 3 Stage A — exchange request workflow
+
+### Component flow
+
+```mermaid
+sequenceDiagram
+    participant R as Requester
+    participant O as Owner / Admin
+    participant API as Exchange API
+    participant S as Exchange request service
+    participant DB as PostgreSQL
+
+    R->>API: POST /api/v1/exchange/requests/ (synthetic_dataset, justification)
+    API->>S: create_exchange_request()
+    S->>DB: Load synthetic dataset + source owner; validate eligibility/ownership
+    S->>DB: Reject duplicate pending; insert pending row (partial unique backstop)
+    S-->>API: Serialize safe request metadata
+    R->>API: POST .../{id}/cancel/ OR O->>API: POST .../{id}/approve|reject/
+    API->>API: Accessible queryset + object permission check
+    API->>S: approve/reject/cancel lifecycle service
+    S->>DB: BEGIN; SELECT ... FOR UPDATE
+    S->>S: Verify visibility, authority, pending state (and eligibility for approve)
+    S->>DB: Update status, decided_by, decided_at; COMMIT
+    S-->>API: Serialize updated request
+```
+
+### Model, constraints and lifecycle
+
+`ExchangeRequest` has a UUID primary key, requester and owner foreign keys to the
+user model, a target synthetic dataset foreign key, owner snapshot, status
+(`pending`, `approved`, `rejected`, `cancelled`), optional justification
+(maximum 2,000 characters), decision actor/timestamp, and created/updated
+timestamps. Deleting the requester, owner, synthetic dataset or its source
+dataset cascades to requests; deleting the decision actor sets `decided_by` to
+null while keeping the terminal status and timestamp.
+
+Database constraints enforce:
+
+- only the four valid status values;
+- `requester_id <> owner_id`;
+- pending rows have null `decided_at` and `decided_by`; terminal rows have
+  non-null `decided_at`;
+- at most one pending request per `(requester, synthetic_dataset)` via a partial
+  unique constraint, allowing a new request after any terminal decision.
+
+Creation requires an existing synthetic dataset owned by another user, a
+`validated` source dataset, positive row/column counts and an existing private
+synthetic file. Approval re-checks eligibility and returns 409 if the dataset
+has become ineligible. Creation and transitions use service-layer
+`transaction.atomic()`; transitions use `select_for_update` and all lifecycle
+errors map to safe structured codes/statuses.
+
+### API, access and Stage 3A boundary
+
+Base path `/api/v1/exchange/requests/`: paginated list/create, detail and
+`approve/`, `reject/`, `cancel/` action endpoints. List filters are `status`,
+`synthetic_dataset` and `role` (`requester`/`owner`). Requester, owner,
+synthetic dataset, status and decision fields are server-controlled; forged
+client fields are ignored. Cross-user 404 hiding and object permissions match
+the service checks. OpenAPI documents all endpoints under the `exchange` tag.
+
+Sprint 3A intentionally does not add download delivery, signed URLs/tokens,
+audit dashboards, notifications, request expiry or frontend/deployment changes.
+Approved requests are decision records only; Sprint 3B must enforce approved
+state and authorization at delivery time. Detailed API examples, tests,
+verification and limitations are in
+[sprint-3-stage-a.md](sprint-3-stage-a.md).
