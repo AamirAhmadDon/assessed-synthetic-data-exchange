@@ -68,7 +68,7 @@ _ALLOWED_WARNINGS = frozenset(
         "dcr_rows_capped",
     }
 )
-_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9A-Za-z]+)*(?:[+-][0-9A-Za-z.-]+)?$")
+_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)+$")
 _REASON_RE = re.compile(r"^[a-z0-9_]{1,80}$")
 _SAFE_WORKER_CODE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 _DCR_NEAR_DUPLICATE_THRESHOLD = 0.05

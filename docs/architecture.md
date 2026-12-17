@@ -887,10 +887,10 @@ targets.
 The core strictly validates the worker result before persisting: column order
 and types, row-count/truncation invariants, statistical metric ranges, TSTR
 status/metrics/sample caps, MIA method/status/sample caps, DCR method/direction/
-ordering/counts/threshold, safe engine version strings and allow-listed warning
-codes. Unknown or leaky fields returned by the worker are ignored and never
-persisted or logged. Both private copies are re-hashed after the worker returns
-to detect modification.
+ordering/counts/threshold, safe numeric dotted engine version strings (for
+example `1.10.0` or `3.12.10`) and allow-listed warning codes. Unknown or leaky
+fields returned by the worker are ignored and never persisted or logged. Both
+private copies are re-hashed after the worker returns to detect modification.
 
 ### Metrics and honest limitations
 
@@ -915,12 +915,17 @@ to detect modification.
   Low distinguishability can mean good privacy or simple distributional
   similarity; if synthetic rows copy source rows, DCR is needed to expose the
   copying risk.
-- **DCR**: sampled synthetic rows are encoded (numeric median imputation +
-  indicator, scaling; categorical one-hot capped at 20 categories) and compared
-  with sampled source rows using Euclidean distance; p05/median/p95/min/mean
-  and exact/near-duplicate counts (threshold 0.05) are reported. Distances depend
-  on encoding, caps, missing-value handling and dataset scale; they are not a
-  non-membership, non-reidentification or anonymity proof.
+- **DCR**: sampled synthetic rows are encoded (numeric median imputation fit on
+  the combined sampled frames + indicator, scaling; categorical `__missing__`
+  token and one-hot capped at 20 categories) and compared with sampled source
+  rows using Euclidean distance; p05/median/p95/min/mean and exact/near-duplicate
+  counts (threshold 0.05) are reported. Exact matches are detected with
+  canonical raw row keys (after the same parsing/coercion) in addition to the
+  encoded distance matrix, because floating-point/BLAS rounding can leave a tiny
+  non-zero distance for identical encoded rows; exact matches have nearest
+  distance forced to 0.0 and near duplicates include exact matches. Distances
+  depend on encoding, caps, missing-value handling and dataset scale; they are
+  not a non-membership, non-reidentification or anonymity proof.
 - **Bounded execution**: row truncation and sample caps are reported as
   warnings (`source_rows_truncated`, `synthetic_rows_truncated`,
   `tstr_rows_capped`, `mia_rows_capped`, `dcr_rows_capped`). Insufficient

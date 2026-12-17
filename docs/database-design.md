@@ -745,9 +745,16 @@ controlled warnings and private-copy checksums/sizes:
 ```
 
 Allowed warnings are `source_rows_truncated`, `synthetic_rows_truncated`,
-`tstr_rows_capped`, `mia_rows_capped` and `dcr_rows_capped`. Stages A–D do not
-store evaluation input copies in file storage; the service uses a private
-temporary directory per run and deletes it on every outcome.
+`tstr_rows_capped`, `mia_rows_capped` and `dcr_rows_capped`. Engine version
+fields in `metadata.engine` (and the worker version) must be numeric dotted
+versions such as `1.10.0` or `3.12.10`; arbitrary strings are rejected rather
+than persisted. DCR exact matches are detected with canonical raw row keys
+(after numeric/categorical coercion) as well as the encoded distance matrix, so
+floating-point rounding cannot hide identical rows; exact matches have nearest
+distance `0.0` and are included in near-duplicate counts under the recorded
+`0.05` threshold. Stages A–D do not store evaluation input copies in file
+storage; the service uses a private temporary directory per run and deletes it
+on every outcome.
 
 ## 5. Lifecycle and state transitions
 

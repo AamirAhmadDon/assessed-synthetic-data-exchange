@@ -505,7 +505,7 @@ The full suite skips the real-worker checks on machines without `.venv-ml`.
 Latest verified result (17 December 2026):
 
 ```text
-261 passed in 438.62s (0:07:18)
+261 passed in 269.99s (0:04:29) — 0 failed, 0 skipped
 ```
 
 ## Security and production checklist
@@ -542,7 +542,8 @@ deployment still requires operation-specific configuration:
   download endpoint. Do not add a public media route.
 - Evaluation runs on private temporary copies of the source and synthetic CSVs,
   verifies checksums before and after the worker call, and accepts only
-  validated aggregate metrics, controlled warnings and safe engine versions.
+  validated aggregate metrics, controlled warnings and safe numeric dotted
+  engine versions (for example `1.10.0` or `3.12.10`).
   Keep `ASDE_EVALUATION_*` limits and timeout aligned with available memory/CPU.
 - A synthetic CSV is not automatically anonymous, and Stage D evaluation is not
   a formal anonymity proof. MIA is a single distinguishability baseline and DCR

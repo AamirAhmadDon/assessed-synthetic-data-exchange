@@ -858,9 +858,13 @@ The full field list and shapes are documented in
 and the OpenAPI schema. TSTR regression metrics contain `mae`, `rmse` and
 nullable `r2`; categorical statistical columns contain `total_variation_distance`,
 `category_coverage` and `similarity`; TSTR/MIA/DCR may instead be `unavailable`
-or `not_configured` with safe status/reason and null metrics. Category labels
-and row values are never returned. These metrics are empirical baselines and do
-not constitute an anonymity or differential-privacy certificate; see
+or `not_configured` with safe status/reason and null metrics. DCR exact matches
+are detected with canonical raw row keys so identical records are not missed by
+floating-point rounding; their nearest distance is `0.0` and they are included
+in near-duplicate counts under the recorded `0.05` threshold. Engine version
+metadata must be numeric dotted versions such as `1.10.0` or `3.12.10`. Category
+labels and row values are never returned. These metrics are empirical baselines
+and do not constitute an anonymity or differential-privacy certificate; see
 [sprint-2-stage-d.md](sprint-2-stage-d.md).
 
 ## 8. Meta endpoints
