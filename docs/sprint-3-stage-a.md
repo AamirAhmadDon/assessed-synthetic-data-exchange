@@ -157,7 +157,7 @@ Safe error mappings:
 
 Base path `/api/v1/exchange/requests/`; all endpoints require authentication
 (token or session). Full examples are in
-[api-documentation.md §8](api-documentation.md#8-exchange-request-api).
+[api-documentation.md §8](api-documentation.md#8-exchange-delivery-audit-and-report-api).
 
 | Method | Path | Behaviour |
 |---|---|---|

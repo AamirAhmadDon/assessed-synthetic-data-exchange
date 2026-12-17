@@ -1,4 +1,4 @@
-# ASDE Architecture (Sprint 1 + Sprint 2 Stages A–D + Sprint 3 Stage A)
+# ASDE Architecture (Sprint 1 + Sprint 2 Stages A–D + Sprint 3 Stages A–B)
 
 ## 1. Scope
 
@@ -22,14 +22,18 @@ metrics persisted as evaluation jobs and served through authenticated APIs.
 Sprint 3 Stage A adds the persisted exchange request and owner/administrator
 decision workflow for another user's synthetic dataset: request creation,
 visibility scoping, approval/rejection/cancellation, database constraints and
-atomic row-locked transitions.
+atomic row-locked transitions. Sprint 3 Stage B adds secure approved-request
+delivery, append-only exchange audit events, read-only exchange/audit history
+APIs and persisted evaluation-report retrieval for authorized exchange
+participants.
 
 Stage D evaluation is empirical and bounded. It does **not** provide formal
 differential privacy, an adaptive membership-inference attack framework, or an
-anonymity certificate. Sprint 3 Stage A records exchange-request metadata and
-decisions only: approval does **not** grant file download access by itself.
-Download delivery, short-lived tokens/signed URLs, audit dashboards,
-notifications and frontend/deployment work remain outside Stage 3A (Sprint 3B).
+anonymity certificate. Stage 3B delivery is an authenticated streaming endpoint
+backed by existing private file storage; it deliberately adds no public media
+route, signed URL or download token. Audit dashboards/UI, notifications, request
+expiry, frontend integration and production deployment remain outside the
+backend scope.
 
 ## 2. High-level architecture
 
@@ -44,7 +48,7 @@ flowchart LR
         ProfileAPI[Profiling API<br/>POST / GET]
         SynthesisAPI[Synthesis API<br/>generate / list / download / delete]
         EvaluationAPI[Evaluation API<br/>create / list / status / results]
-        ExchangeAPI[Exchange API<br/>create / list / detail / approve / reject / cancel]
+        ExchangeAPI[Exchange API<br/>requests / lifecycle / download / report / history / audit]
         Ingest[Ingestion service]
         Validator[CSV validator]
         Engine[Profiling engine]
@@ -52,6 +56,9 @@ flowchart LR
         Generation[Generation service]
         Evaluation[Evaluation service]
         Exchange[Exchange request service]
+        Delivery[Exchange delivery service]
+        Report[Exchange report service]
+        Audit[Exchange audit service]
         Access[Ownership access helpers]
         ORM[Django ORM]
     end
@@ -91,6 +98,14 @@ flowchart LR
     Evaluation --> Files
     Evaluation --> ORM
     ExchangeAPI --> Exchange
+    ExchangeAPI --> Delivery
+    ExchangeAPI --> Report
+    Exchange --> Audit
+    Delivery --> Files
+    Delivery --> Audit
+    Report --> ORM
+    Report --> Audit
+    Audit --> ORM
     Exchange --> ORM
     Auth --> ORM
     ORM --> DB
@@ -106,8 +121,17 @@ Key boundaries:
   provenance to both source and synthetic datasets.**
 - **Exchange requests store workflow metadata and decisions only, with
   provenance to the requester, target synthetic dataset and owner snapshot; no
-  dataset contents, files or internal paths are stored or returned.** Approval
-  is an authorization record only in Sprint 3A and does not serve files.
+  dataset contents, files or internal paths are stored or returned.**
+- **Exchange audit events are append-only metadata records** with nullable
+  `SET_NULL` actor/request/dataset references, a fixed event type, validated
+  safe JSON metadata and a timestamp. They never store raw rows, file contents,
+  storage paths, justification or credentials.
+- **Approved exchange delivery streams the existing private synthetic artifact**
+  only to the original requester after status/eligibility re-check and chunked
+  checksum/size verification; no file bytes are copied into a new store and no
+  storage path is exposed.
+- **Exchange report retrieval reads persisted evaluation rows only** and never
+  invokes the ML worker or returns raw values.
 - Views are thin; validation, profiling, generation, evaluation and exchange
   lifecycle rules live in reusable service modules.
 - The profiling engine knows nothing about HTTP serializers.
@@ -198,17 +222,45 @@ modifying the credential model.
 - `ExchangeRequest`: UUID identity, requester, target synthetic dataset, owner
   snapshot, status (`pending`, `approved`, `rejected`, `cancelled`),
   justification, decision actor/timestamp and created/updated timestamps.
+- `ExchangeAuditEvent`: append-only UUID audit record with nullable
+  `SET_NULL` actor/exchange-request/synthetic-dataset references, fixed
+  `event_type` choices, validated JSON `metadata`, timestamp, indexes and event-
+  type check constraint. Model `save`/`delete` guards deny rewriting history and
+  Django admin is read-only.
 - `access.py`: single source of truth for visibility (requesters see their own
   requests, owners see requests for their synthetic datasets, explicit
-  administrators see all) and validated list filters (`status`,
-  `synthetic_dataset`, `role`).
+  administrators see all), validated request filters (`status`,
+  `synthetic_dataset`, `role`, `created_after`, `created_before`) and visible
+  audit-event scoping/filters. Deleted-request events are retained for
+  administrators only.
 - `permissions.py`: object-level participant/owner-or-admin/requester checks
   matching the service enforcement.
 - `services/requests.py`: creation validation/eligibility, duplicate-pending
-  protection and atomic `select_for_update` lifecycle transitions.
-- `exceptions.py`: safe structured error codes and API status mapping.
-- API views/serializers/urls: create/list, retrieve, approve, reject and cancel
-  under `/api/v1/exchange/requests/`, with OpenAPI `exchange` tag.
+  protection, atomic `select_for_update` lifecycle transitions and atomic
+  creation of `request_created`/`request_approved`/`request_rejected`/
+  `request_cancelled` audit events inside the same transaction.
+- `services/audit.py`: sole audit write path (`record_audit_event`) with
+  conservative JSON metadata validation (depth/item/string limits, forbidden
+  sensitive keys, finite numbers), actor/dataset provenance checks and safe
+  `ExchangeAuditError` propagation.
+- `services/downloads.py`: requester-only approved delivery. Re-checks
+  authenticated requester, `approved` status and synthetic-dataset eligibility;
+  opens the private stored file, streams it through SHA-256 in 1 MiB chunks,
+  verifies configured checksum and size, rewinds the same handle, builds a
+  slugified safe attachment filename and `FileResponse`, sets private/no-store
+  and nosniff headers, and records `dataset_downloaded` only after verification.
+  Audit failure closes the handle and aborts delivery.
+- `services/reports.py`: persisted evaluation-report authorization and selection
+  for requesters (approved only), owners and administrators. Never invokes the
+  ML worker; supports optional explicit completed evaluation UUID or
+  deterministic latest-completed ordering; records
+  `evaluation_report_accessed` only on success.
+- `exceptions.py`: safe structured error codes and API status mapping (`404`,
+  `409`, `500`) including nullable `evaluation_status` for report errors and
+  audit errors that never expose lower-level messages.
+- API views/serializers/urls: request create/list/detail and lifecycle actions,
+  secure download, evaluation report, read-only exchange history and read-only
+  audit-event history under `/api/v1/exchange/`, with OpenAPI `exchange` tag.
 
 ### `apps.ml_worker`
 
@@ -259,8 +311,9 @@ command-specific.
   and CTGAN epoch/batch bounds.
 - Evaluation timeout, input-byte/row caps, TSTR/MIA/DCR sample caps and OpenAPI
   evaluation tag.
-- Exchange-request route registration, API-root entry and OpenAPI `exchange`
-  tag.
+- Exchange route registration (requests, lifecycle, download, report, history
+  and audit events), API-root entries `exchange_requests`, `exchange_history`
+  and `exchange_audit_events`, and updated OpenAPI `exchange` tag description.
 
 ## 4. Data ingestion workflow
 
@@ -524,7 +577,30 @@ visibility and action authority, require `pending`, and persist status plus
 decision actor/timestamp. Concurrent decisions therefore produce one success
 and `409 exchange_not_pending` for the others. A partial unique constraint
 prevents duplicate pending requests per requester and synthetic dataset and is
-also the backstop for concurrent creation.
+also the backstop for concurrent creation. Each create/approve/reject/cancel
+writes its audit event in the same transaction, so an audit persistence failure
+rolls back the request row/state change.
+
+Approved delivery and report access are separate read/stream operations:
+
+```text
+approved request + requester
+  |-- GET .../download/ -> re-check status + eligibility -> verify checksum/size
+  |                         -> stream private file -> audit dataset_downloaded
+  |                         (non-approved -> 409 exchange_not_approved;
+  |                          missing/corrupt -> 409 exchange_download_unavailable)
+  |
+  +-- GET .../evaluation-report/ -> require approved requester or owner/admin
+                                    -> select completed persisted evaluation
+                                    -> audit evaluation_report_accessed
+                                    (no completed report -> 409
+                                     exchange_report_unavailable + status)
+```
+
+Download and report audit events are recorded only after successful
+authorization/verification/selection; failed attempts create no event. If
+auditing fails, delivery/report response aborts with safe `500
+exchange_audit_failed`.
 
 ### Authentication and authorization
 
@@ -543,10 +619,23 @@ also the backstop for concurrent creation.
   Only the owner or an explicit administrator may approve/reject; only the
   requester may cancel. Unrelated users receive 404, and requesters trying to
   approve/reject or owners trying to cancel their visible request receive 403.
+- Exchange download is **requester-only**; owners and administrators retain
+  their existing access through `/api/v1/synthetic/{id}/download/` and receive
+  404 on the exchange download route. Non-approved requester downloads return
+  409 `exchange_not_approved`.
+- Exchange report access: requesters require an approved request; owners and
+  explicit administrators keep their existing evaluation access for visible
+  exchanges; unrelated users receive 404. Explicit evaluation selection only
+  accepts a completed evaluation of the exchange's synthetic dataset.
+- Exchange history and audit-event visibility follow the same
+  requester/owner/admin scoping. Unrelated users get empty lists. Audit events
+  whose request/dataset/actor was deleted have null provenance and are visible
+  to administrators only.
 - Unauthorized cross-user access returns 404 to avoid revealing that another
   user's dataset, synthetic output, evaluation or exchange request exists.
-- Uploaded files are never exposed through `MEDIA_URL`; there is no unauthenticated
-  file-serving route.
+- Uploaded/generated files are never exposed through `MEDIA_URL`; there is no
+  unauthenticated file-serving route. Approved exchange downloads stream from
+  private storage through an authenticated endpoint only.
 
 ### Error contract
 
@@ -566,9 +655,13 @@ also the backstop for concurrent creation.
   paths and source values are never returned.
 - Exchange failures use safe `code`/`message` bodies: `exchange_invalid_request`
   and `exchange_own_dataset` (400), `exchange_permission_denied` (403),
-  `exchange_not_found` and `exchange_dataset_not_found` (404),
-  `exchange_dataset_ineligible`, `exchange_duplicate_pending` and
-  `exchange_not_pending` (409). Internal details, dataset paths and unrelated
+  `exchange_not_found`, `exchange_dataset_not_found` and
+  `exchange_report_not_found` (404), `exchange_dataset_ineligible`,
+  `exchange_duplicate_pending`, `exchange_not_pending`,
+  `exchange_not_approved`, `exchange_download_unavailable` and
+  `exchange_report_unavailable` (409), plus safe `exchange_audit_failed` (500).
+  Report-unavailable errors also include nullable `evaluation_status`.
+  Internal details, dataset paths, lower-level audit messages and unrelated
   request data are never returned.
 - Serializer field errors follow standard DRF structure for malformed requests.
 
@@ -591,16 +684,22 @@ also the backstop for concurrent creation.
 | Aggregate-only evaluation results | Prevents raw source values or category labels from entering JSON persistence, logs or API responses. |
 | Exchange owner snapshot | Records the dataset owner at request creation explicitly for owner-scoped visibility and decisions. |
 | Partial unique pending constraint | Prevents duplicate pending requests at the database level while allowing a fresh request after rejected/cancelled/approved decisions. |
-| Stage 3A approval metadata only | Keeps request/decision workflow separate from Sprint 3B download delivery, tokens and audit infrastructure. |
+| Stage 3A approval metadata only | Keeps request/decision workflow separate from delivery and audit infrastructure. |
+| Requester-only streaming exchange download | Approval authorizes the original requester only; re-checking status/eligibility and hashing while streaming keeps delivery secure without copying files or issuing tokens/signed URLs. |
+| Append-only events with `SET_NULL` provenance | Preserves historical accountability even after request/dataset/actor deletion without retaining private artifacts or cascading away the audit trail. |
+| Success-only delivery/report auditing | Failed attempts are not recorded; successful delivery initiation and report access create one safe event. Audit failure aborts the operation rather than silently proceeding unaudited. |
+| Persisted-only evaluation report selection | Deterministic explicit/latest-completed selection without invoking the ML worker keeps report access fast, safe and side-effect free; selection strategy is returned explicitly. |
+| Conservative audit metadata validator | Prevents paths, tokens, credentials, justification, PII keys and raw data from entering audit JSON while allowing small safe identifiers/counts. |
 
 ## 8. Extension points for Sprint 2+
 
 - Add a task queue (Celery/RQ) for asynchronous validation, profiling,
   generation and evaluation.
 - Add a source-dataset download endpoint with authorization and audit logging.
-- Add Sprint 3B approved-exchange download delivery (authorized owner/requester
-  delivery checks, short-lived tokens or signed URLs, audit logs), notifications,
-  request expiry and moderation dashboards.
+- Add exchange notifications, request expiry, bulk actions, moderation
+  dashboards and an audit viewer UI. Optionally add short-lived tokens/signed
+  URLs or object-storage delivery if scale requires it, while preserving the
+  requester-only approval checks and audit semantics.
 - Add explicit dataset versioning or immutable file replacement.
 - Add generated-dataset re-profiling/preview workflows and job status.
 - Extend evaluation with additional privacy attacks (shadow-model MIA,
@@ -1100,7 +1199,157 @@ the service checks. OpenAPI documents all endpoints under the `exchange` tag.
 
 Sprint 3A intentionally does not add download delivery, signed URLs/tokens,
 audit dashboards, notifications, request expiry or frontend/deployment changes.
-Approved requests are decision records only; Sprint 3B must enforce approved
-state and authorization at delivery time. Detailed API examples, tests,
-verification and limitations are in
+Those delivery/audit capabilities are implemented in Stage 3B (§14) without
+changing the Stage 3A lifecycle API or its request model constraints. Detailed
+API examples, tests, verification and limitations are in
 [sprint-3-stage-a.md](sprint-3-stage-a.md).
+
+## 14. Sprint 3 Stage B — secure delivery, audit, history and report retrieval
+
+### Component flow
+
+```mermaid
+sequenceDiagram
+    participant R as Requester
+    participant O as Owner / Admin
+    participant API as Exchange API
+    participant D as Delivery service
+    participant P as Report service
+    participant A as Audit service
+    participant DB as PostgreSQL
+    participant FS as Private file storage
+
+    R->>API: GET /exchange/requests/{id}/download/
+    API->>D: prepare_exchange_download(actor, id)
+    D->>DB: Load requester-owned request; require approved
+    D->>FS: Open private synthetic file
+    D->>D: Hash chunks (SHA-256), verify checksum + size, rewind
+    D->>A: record_audit_event(dataset_downloaded, safe metadata)
+    A->>DB: INSERT ExchangeAuditEvent
+    D-->>API: FileResponse(handle) with safe name + private headers
+    API-->>R: 200 text/csv stream (audited once delivery is prepared)
+
+    R->>API: GET .../evaluation-report/[?evaluation=uuid]
+    API->>P: get_exchange_evaluation_report(...)
+    P->>DB: Authorize approved requester / owner / admin; select completed persisted EvaluationJob
+    P->>A: record_audit_event(evaluation_report_accessed, safe metadata)
+    A->>DB: INSERT ExchangeAuditEvent
+    P-->>API: EvaluationJob + selection metadata
+    API-->>R: 200 aggregate evaluation report
+
+    R->>API: GET /exchange/history/ or /exchange/audit-events/
+    API->>DB: Visibility-scoped, filtered, paginated read-only query
+    API-->>R: 200 page of requests / audit events
+```
+
+### Secure download architecture
+
+- Endpoint: `GET /api/v1/exchange/requests/{uuid:pk}/download/` (GET only, DRF
+  authenticated). The service loads the request through a requester-scoped
+  queryset; missing, malformed, unrelated or owner/admin requests return **404**
+  `exchange_not_found` (owners/admins use the existing synthetic download
+  endpoint). Pending/rejected/cancelled requests return **409**
+  `exchange_not_approved`.
+- The synthetic dataset is re-checked for eligibility (validated source,
+  positive dimensions, stored private file exists). The service opens the file
+  via Django storage in binary mode, reads 1 MiB chunks through SHA-256,
+  verifies a non-empty stored checksum matches and verifies `file_size` when
+  present, then rewinds and streams from the same handle. Missing, empty,
+  mismatched or unreadable artifacts return **409**
+  `exchange_download_unavailable`. Checksum errors, paths and stack traces are
+  never returned.
+- The response is a streaming `FileResponse` with `Content-Type: text/csv`,
+  `Content-Disposition: attachment; filename="<slugified-name>-<id8>.csv"`,
+  `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`.
+  The filename is built from a bounded slug of the dataset name plus a short
+  UUID prefix; the raw stored filename/path is never used.
+- After verification succeeds and before returning the response, one
+  `dataset_downloaded` event is written with `{file_size, checksum_verified}`.
+  If the audit write fails, the handle is closed and the request fails with
+  safe **500** `exchange_audit_failed`; no file bytes are served. Failed
+  attempts do not create audit events. Once streaming starts, the server cannot
+  confirm complete client receipt.
+
+### Append-only audit architecture
+
+- `ExchangeAuditEvent` fields: UUID `id`, nullable `actor`,
+  nullable `exchange_request`, nullable `synthetic_dataset` (all
+  `ON DELETE SET NULL`), `event_type`, JSON `metadata` (default `{}`) and
+  indexed `created_at`. Ordering is newest first (`-created_at`).
+- `event_type` choices are constrained at model/serializer/database level:
+  `request_created`, `request_approved`, `request_rejected`,
+  `request_cancelled`, `dataset_downloaded`, `evaluation_report_accessed`.
+  Indexes cover `(exchange_request, -created_at)`,
+  `(synthetic_dataset, -created_at)`, `(actor, -created_at)` and
+  `(event_type, -created_at)`.
+- `record_audit_event()` is the sole write path. It validates event type,
+  authenticated actor (or explicit system `None`), request existence and that
+  actor/dataset provenance matches the request. Metadata must be a JSON object
+  with finite scalars, depth ≤ 4, ≤50 items per container, strings ≤500 chars
+  and no forbidden sensitive keys (paths, content, tokens, passwords, cookies,
+  sessions, justification, email/phone/address, raw rows, etc.).
+- Lifecycle services write the create/approve/reject/cancel event inside the
+  same `transaction.atomic()` as the request mutation; an audit failure rolls
+  back the request. Download/report services write events only on success and
+  propagate safe errors if persistence fails.
+- Instance `save()` refuses updates to existing rows and `delete()` refuses
+  deletion; Django admin registrations are fully read-only for audit events.
+  Database FKs use `SET_NULL` so history survives deletion of the requester,
+  owner, actor, exchange request or synthetic dataset.
+
+### History and audit APIs
+
+- `GET /api/v1/exchange/history/`: read-only, authenticated, paginated
+  exchange-request list newest first. Filters: `status`, `synthetic_dataset`,
+  `role` (`requester`/`owner`), `created_after`, `created_before` (ISO 8601,
+  `created_after <= created_before`). Visibility: requester/owner/admin scoping;
+  unrelated users get an empty page.
+- `GET /api/v1/exchange/audit-events/`: read-only, authenticated, paginated
+  audit-event list newest first. Filters: `event_type`, `exchange_request`,
+  `synthetic_dataset`, `actor` (positive integer user ID), `created_after`,
+  `created_before`. Visibility is scoped first, then filters are applied;
+  non-admins see events attached to requests where they are requester or owner
+  (so events with deleted requests survive for administrators only).
+- Both endpoints expose only GET (write verbs are 405 for authenticated users,
+  401 anonymously), use the standard page-number pagination (default 20, max
+  100) and document their parameters/responses in OpenAPI.
+
+### Evaluation report retrieval
+
+- Endpoint: `GET /api/v1/exchange/requests/{uuid:pk}/evaluation-report/` with
+  optional query `evaluation=<uuid>`. Reads persisted `EvaluationJob` rows only;
+  the ML worker and evaluation service are never invoked.
+- Authorization: unrelated users and missing/malformed requests receive **404**
+  `exchange_not_found`; requester access requires `approved` status (otherwise
+  **409** `exchange_not_approved`); dataset owner and explicit administrators
+  retain existing evaluation access even for pending requests.
+- Selection: an explicit `evaluation` UUID must belong to the exchange's
+  synthetic dataset (else **404** `exchange_report_not_found`) and be
+  `completed` (else **409** `exchange_report_unavailable` with its
+  `evaluation_status`). Without an explicit UUID, the most recent completed
+  evaluation order is `completed_at DESC NULLS LAST`, `created_at DESC`,
+  `id DESC`; no completed evaluation returns **409**
+  `exchange_report_unavailable` with the latest evaluation status or `null`
+  when none exists. Responses include the `EvaluationResultSerializer` fields
+  plus `status_display`, `duration_ms`, `exchange_request`, `selection`
+  (`explicit`/`latest_completed`) and `available_completed_evaluations`.
+- Successful retrieval writes one `evaluation_report_accessed` event with
+  `{evaluation_id, selection, evaluation_status}`; failed attempts write none.
+
+### Security, tests and documentation
+
+- No raw dataset rows, file bytes, storage paths, tokens, session data,
+  justification or internal worker/audit errors are serialized in any new
+  response or audit metadata. Owner/admin keep using the existing synthetic
+  download endpoint rather than gaining exchange download access.
+- New suites (`tests/test_exchange_download.py`,
+  `test_exchange_report.py`, `test_exchange_audit.py`,
+  `test_exchange_sprint3b_integration.py`, shared `exchange_helpers.py`) cover
+  streaming/checksum/header/filename integrity, requester-only authorization,
+  non-approved/unavailable errors, success-only auditing and audit-failure
+  abort, report selection/authorization/no-worker behavior, append-only event
+  storage/deletion retention, atomic lifecycle rollback, history/audit
+  visibility/filtering/pagination/read-only behavior, sensitive-data exclusion
+  and the end-to-end workflow plus OpenAPI/API-root schema.
+- Full implementation notes, API examples, exact verification output and
+  limitations are in [sprint-3-stage-b.md](sprint-3-stage-b.md).

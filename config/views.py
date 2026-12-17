@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
                 "datasets": serializers.URLField(),
                 "evaluations": serializers.URLField(),
                 "exchange_requests": serializers.URLField(),
+                "exchange_history": serializers.URLField(),
+                "exchange_audit_events": serializers.URLField(),
             },
         )
     },
@@ -53,6 +55,10 @@ def api_root(request: Request) -> Response:
             "datasets": reverse("dataset-list", request=request),
             "evaluations": reverse("evaluation-list", request=request),
             "exchange_requests": reverse("exchange-request-list", request=request),
+            "exchange_history": reverse("exchange-history", request=request),
+            "exchange_audit_events": reverse(
+                "exchange-audit-event-list", request=request
+            ),
         }
     )
 

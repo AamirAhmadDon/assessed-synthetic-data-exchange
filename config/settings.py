@@ -181,12 +181,13 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "ASDE API",
     "DESCRIPTION": (
-        "Assessed Synthetic Data Exchange — Sprint 1–3A backend. "
+        "Assessed Synthetic Data Exchange — Sprint 1–3B backend. "
         "Upload, validate and profile tabular CSV datasets, generate synthetic "
         "tabular data through the isolated ML worker, evaluate privacy and "
-        "utility, and manage synthetic-dataset exchange requests. Authentication "
-        "uses DRF token authentication (preferred for API clients) or session "
-        "authentication with CSRF protection."
+        "utility, and manage a controlled synthetic-dataset exchange workflow "
+        "with secure delivery, persistent audit history and evaluation report "
+        "retrieval. Authentication uses DRF token authentication (preferred "
+        "for API clients) or session authentication with CSRF protection."
     ),
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
@@ -207,7 +208,10 @@ SPECTACULAR_SETTINGS = {
         },
         {
             "name": "exchange",
-            "description": "Exchange request and approval workflow for synthetic datasets.",
+            "description": (
+                "Exchange requests, secure approved download delivery, "
+                "persistent audit history and authorized evaluation reports."
+            ),
         },
     ],
 }

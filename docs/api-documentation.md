@@ -1,4 +1,4 @@
-# ASDE API Documentation (Sprint 1 + Sprint 2 Stages A–D + Sprint 3 Stage A)
+# ASDE API Documentation (Sprint 1 + Sprint 2 Stages A–D + Sprint 3 Stages A–B)
 
 Base URL: `http://127.0.0.1:8000`
 
@@ -37,8 +37,8 @@ Unauthenticated requests to protected endpoints return **401** with
 
 ### 2.1 Pagination
 
-List responses such as datasets, evaluations and exchange requests are
-page-number paginated:
+List responses such as datasets, evaluations, exchange requests, exchange
+history and exchange audit events are page-number paginated:
 
 ```json
 {
@@ -871,14 +871,16 @@ labels and row values are never returned. These metrics are empirical baselines
 and do not constitute an anonymity or differential-privacy certificate; see
 [sprint-2-stage-d.md](sprint-2-stage-d.md).
 
-## 8. Exchange request API
+## 8. Exchange, delivery, audit and report API
 
 Sprint 3 Stage A provides a persisted request and owner/administrator decision
-workflow for another user's synthetic dataset. All endpoints require
-authentication. Request and response data contain workflow metadata only: no
-dataset contents, private file or storage path is returned. Approval stores a
-decision record only; it does **not** create download tokens/signed URLs or
-serve synthetic files (Sprint 3B).
+workflow for another user's synthetic dataset; Stage B adds secure approved
+delivery, read-only history/audit APIs and persisted evaluation-report
+retrieval. All endpoints require authentication (token or session). Request and
+response data contain workflow/audit metadata and aggregate evaluation metrics
+only: no dataset contents, private file path, raw rows or credentials are
+returned. Delivery streams the existing private synthetic file through an
+authenticated endpoint; there are no signed URLs or download tokens.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -888,6 +890,15 @@ serve synthetic files (Sprint 3B).
 | `POST` | `/api/v1/exchange/requests/{id}/approve/` | Approve a pending request as dataset owner or explicit administrator. |
 | `POST` | `/api/v1/exchange/requests/{id}/reject/` | Reject a pending request as dataset owner or explicit administrator. |
 | `POST` | `/api/v1/exchange/requests/{id}/cancel/` | Cancel a pending request as its original requester. |
+| `GET` | `/api/v1/exchange/requests/{id}/download/` | Stream the private synthetic CSV to the original requester for an approved request. |
+| `GET` | `/api/v1/exchange/requests/{id}/evaluation-report/` | Retrieve a persisted completed evaluation report for a visible exchange. |
+| `GET` | `/api/v1/exchange/history/` | Read-only paginated exchange-request history with date filters. |
+| `GET` | `/api/v1/exchange/audit-events/` | Read-only paginated exchange audit history with event/date filters. |
+
+All endpoints above are method-restricted as shown: creation/action endpoints
+accept only their documented method, history/audit endpoints accept GET only,
+and anonymous access returns 401. OpenAPI documents every path under the
+`exchange` tag.
 
 ### 8.1 Create an exchange request
 
@@ -915,7 +926,9 @@ serve synthetic files (Sprint 3B).
   terminal decision (`approved`, `rejected`, `cancelled`).
 
 Response **201**: exchange request object with `status="pending"` and null
-decision metadata.
+decision metadata. A `request_created` audit event is persisted in the same
+transaction; if audit persistence fails, creation rolls back and returns **500**
+`exchange_audit_failed`.
 
 ### 8.2 List exchange requests
 
@@ -934,7 +947,9 @@ Invalid filter values return **400**. A requester sees their own submitted
 requests; a dataset owner sees requests for their synthetic datasets; explicit
 administrators (`is_staff` or ASDE `admin` role) see all requests. Other users
 see an empty list, and fetching or acting on another user's request returns
-**404** to hide its existence.
+**404** to hide its existence. The read-only `/api/v1/exchange/history/`
+endpoint provides the same visibility and additionally supports
+`created_after`/`created_before` date filters (§8.9).
 
 ### 8.3 Retrieve an exchange request
 
@@ -986,8 +1001,11 @@ does not require eligibility re-checking.
 
 Response **200**: updated exchange request object with `status` set to
 `approved`/`rejected`, `decided_by`/`decided_by_username` set to the acting user
-and `decided_at` set. The requester trying to approve/reject their own request
-receives **403**; unrelated users receive **404**.
+and `decided_at` set. The decision and its `request_approved` or
+`request_rejected` audit event are persisted atomically; audit failure rolls the
+decision back with **500** `exchange_audit_failed`. The requester trying to
+approve/reject their own request receives **403**; unrelated users receive
+**404**.
 
 ### 8.5 Cancel a pending request
 
@@ -996,9 +1014,11 @@ receives **403**; unrelated users receive **404**.
 No request body is required; any body fields are ignored. Only the original
 requester may cancel. Response **200**: updated object with
 `status="cancelled"`, `decided_by`/`decided_by_username` set to the requester
-and `decided_at` set. An owner or administrator attempting to cancel a visible
-request receives **403**; another requester cannot see it and receives **404**.
-Already-decided requests return **409** `exchange_not_pending`.
+and `decided_at` set. Cancellation and its `request_cancelled` audit event are
+persisted atomically; audit failure rolls back with **500**
+`exchange_audit_failed`. An owner or administrator attempting to cancel a
+visible request receives **403**; another requester cannot see it and receives
+**404**. Already-decided requests return **409** `exchange_not_pending`.
 
 ### 8.6 Exchange errors and decision metadata
 
@@ -1011,23 +1031,186 @@ Service and lifecycle errors use a safe body:
 }
 ```
 
+Report-unavailable errors add nullable `evaluation_status`:
+
+```json
+{
+  "code": "exchange_report_unavailable",
+  "message": "No completed evaluation report is available for this exchange.",
+  "evaluation_status": null
+}
+```
+
 | Code | HTTP | Meaning |
 |---|---:|---|
 | `exchange_invalid_request` | 400 | Invalid service input such as invalid UUID, non-string/oversized justification or NUL characters. |
-| DRF field errors | 400 | Malformed JSON/field types or values rejected by request/filter serializers. |
+| DRF field errors | 400 | Malformed JSON/field types or values rejected by request/filter serializers (including invalid date filters or `created_after > created_before`). |
 | `exchange_own_dataset` | 400 | Requester targeted a synthetic dataset they own. |
 | `exchange_permission_denied` | 403 | Service-level action authority failure; DRF object permissions may return a standard `{"detail": ...}` 403 first. |
 | `exchange_dataset_not_found` | 404 | Target synthetic dataset does not exist on creation. |
-| `exchange_not_found` | 404 | Exchange request missing, malformed or hidden from the actor. |
+| `exchange_not_found` | 404 | Exchange request missing, malformed or hidden from the actor (including requester-only download access by owner/admin/others). |
+| `exchange_report_not_found` | 404 | Explicit `evaluation` UUID is malformed, missing or does not belong to the exchange's synthetic dataset. |
 | `exchange_dataset_ineligible` | 409 | Target dataset ineligible on creation or approval re-check. |
 | `exchange_duplicate_pending` | 409 | A pending request already exists for this requester and synthetic dataset. |
 | `exchange_not_pending` | 409 | Request is already approved/rejected/cancelled and cannot be transitioned. |
+| `exchange_not_approved` | 409 | Download or report access by a requester whose request is not `approved`. |
+| `exchange_download_unavailable` | 409 | Approved request's synthetic artifact is missing, empty, corrupt, fails checksum/size verification or is no longer eligible. |
+| `exchange_report_unavailable` | 409 | No completed persisted evaluation exists for the exchange (includes nullable `evaluation_status`; explicit non-completed evaluation returns its status). |
+| `exchange_audit_failed` | 500 | Audit event could not be persisted; lifecycle change rolled back or delivery/report response aborted. Message is always the fixed safe default. |
 
 All three terminal transitions record the acting user in `decided_by` and the
 decision time in `decided_at`; cancellation records the requester. Terminal
 records are immutable through the API. If the decision actor user is later
 deleted, `decided_by` becomes null while the terminal status and `decided_at`
-remain. OpenAPI documents all five paths under the `exchange` tag.
+remain.
+
+### 8.7 Download an approved synthetic dataset
+
+`GET /api/v1/exchange/requests/{id}/download/`
+
+Returns the approved request's private synthetic CSV as a streaming binary
+response. No request body is used.
+
+- **Authorization:** only the original requester can use this endpoint and only
+  while the request is `approved`. Missing/malformed/unrelated requests and
+  owner/admin callers receive **404** `exchange_not_found` (owners and
+  administrators continue using `GET /api/v1/synthetic/{id}/download/`).
+  Pending, rejected or cancelled requester requests return **409**
+  `exchange_not_approved`. Unauthenticated calls return **401**.
+- **Integrity:** the service re-checks synthetic-dataset eligibility (validated
+  source, positive row/column counts, private file exists), streams the private
+  file through SHA-256 in 1 MiB chunks, verifies a non-empty stored checksum and
+  stored file size, rewinds the same handle and streams from it. Missing, empty,
+  mismatched, unreadable or ineligible artifacts return **409**
+  `exchange_download_unavailable` with a safe message and no file bytes.
+- **Response headers:** `200 OK`, `Content-Type: text/csv`,
+  `Content-Disposition: attachment; filename="<slugified-name>-<id8>.csv"`,
+  `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`. The
+  filename uses a bounded slug of the synthetic dataset name plus the first
+  eight UUID hex characters; raw storage paths/filenames are never exposed.
+- **Audit:** on success, one `dataset_downloaded` event is stored with metadata
+  `{"file_size": <bytes>, "checksum_verified": true}` before the response is
+  returned. Audit failure closes the handle and returns **500**
+  `exchange_audit_failed` with no file bytes. Failed/unauthenticated/non-approved
+  attempts create no audit event. Because the response is streamed, the event
+  records successful delivery initiation, not confirmation of complete client
+  receipt.
+- OpenAPI documents `200 text/csv` binary, `401`, `404` and `409` responses.
+
+Example:
+
+```powershell
+Invoke-WebRequest "$base/api/v1/exchange/requests/$requestId/download/" `
+  -Headers $headers `
+  -OutFile ".\approved-exchange.csv"
+```
+
+### 8.8 Retrieve an exchange evaluation report
+
+`GET /api/v1/exchange/requests/{id}/evaluation-report/`
+
+Returns persisted aggregate evaluation metrics for the exchange's synthetic
+dataset without invoking the ML worker. Optional query parameter
+`evaluation=<uuid>` selects a specific evaluation.
+
+- **Authorization:** unrelated users and missing/malformed requests receive
+  **404** `exchange_not_found`. A requester requires `status="approved"` (else
+  **409** `exchange_not_approved`). The dataset owner and explicit
+  administrators retain existing evaluation access even for pending/rejected/
+  cancelled requests. Unauthenticated calls return **401**.
+- **Selection:** explicit `evaluation` must belong to the exchange's synthetic
+  dataset; unknown/other-dataset UUIDs return **404**
+  `exchange_report_not_found`, and non-completed evaluations return **409**
+  `exchange_report_unavailable` with that `evaluation_status`. Without
+  `evaluation`, the latest completed evaluation is selected by
+  `completed_at DESC NULLS LAST, created_at DESC, id DESC`. If none is
+  completed, returns **409** `exchange_report_unavailable` with
+  `evaluation_status` equal to the latest evaluation's status or `null` when no
+  evaluation exists.
+- **Response 200:** the standard evaluation result fields (`id`,
+  `source_dataset`, `synthetic_dataset`, `status`, `configuration`, `metrics`,
+  `metadata`, `completed_at`) plus `status_display`, `duration_ms`,
+  `exchange_request`, `selection` (`"explicit"` or `"latest_completed"`) and
+  `available_completed_evaluations` (count of completed evaluations for the
+  synthetic dataset). Metrics are aggregate/safe; no raw rows, storage paths,
+  request justification or credentials are returned.
+- **Audit:** successful retrieval writes one `evaluation_report_accessed` event
+  with metadata `{evaluation_id, selection, evaluation_status}` after selection
+  and before returning the report. Audit failure returns **500**
+  `exchange_audit_failed` with no report; failed attempts create no event.
+
+### 8.9 Exchange history
+
+`GET /api/v1/exchange/history/`
+
+Read-only paginated exchange-request history, newest first, with the same
+visibility as the request list (requester sees own; owner sees requests for own
+synthetic datasets; explicit administrators see all; unrelated users get an
+empty page). Only GET is allowed; write methods are rejected.
+
+| Parameter | Values | Meaning |
+|---|---|---|
+| `status` | `pending`, `approved`, `rejected`, `cancelled` | Filter by request status. |
+| `synthetic_dataset` | UUID string | Filter by target synthetic dataset. |
+| `role` | `requester`, `owner` | Restrict to requests submitted by or owned by the current user. |
+| `created_after` | ISO 8601 datetime | Include requests created at/after this time. |
+| `created_before` | ISO 8601 datetime | Include requests created at/before this time. |
+| `page`, `page_size` | integers | Standard pagination (default 20, maximum 100). |
+
+If both date filters are supplied, `created_after` must not be later than
+`created_before` (**400**). Response items use the exchange request object shape
+from §8.3. Invalid UUIDs, choices, dates or inverted ranges return **400**.
+
+### 8.10 Audit event history
+
+`GET /api/v1/exchange/audit-events/`
+
+Read-only paginated audit history, newest first. GET only; no create/update/
+delete methods are exposed. Visibility is scoped before filters: explicit
+administrators see all events; other users see only events whose exchange
+request has them as requester or owner. Events whose request was deleted have
+`null` request provenance and remain visible to administrators only. Unrelated
+users get an empty page.
+
+| Parameter | Values | Meaning |
+|---|---|---|
+| `event_type` | `request_created`, `request_approved`, `request_rejected`, `request_cancelled`, `dataset_downloaded`, `evaluation_report_accessed` | Filter by event type. |
+| `exchange_request` | UUID string | Filter by exchange request (at time of event). |
+| `synthetic_dataset` | UUID string | Filter by synthetic dataset provenance. |
+| `actor` | positive integer user ID | Filter by acting user ID. |
+| `created_after` | ISO 8601 datetime | Include events created at/after this time. |
+| `created_before` | ISO 8601 datetime | Include events created at/before this time. |
+| `page`, `page_size` | integers | Standard pagination (default 20, maximum 100). |
+
+Invalid choice/UUID/actor/date values or `created_after > created_before`
+return **400**.
+
+Audit event object:
+
+```json
+{
+  "id": "8a7b6c5d-4e3f-4a2b-9c1d-0e8f7a6b5c40",
+  "event_type": "dataset_downloaded",
+  "event_type_display": "Dataset downloaded",
+  "actor": 2,
+  "actor_username": "alice",
+  "exchange_request": "e7d6c5b4-a392-4180-9f7e-6d5c4b3a2f10",
+  "synthetic_dataset": "c0e6d5b8-7a53-4e60-8f8d-1a2b3c4d5e6f",
+  "metadata": {
+    "file_size": 18234,
+    "checksum_verified": true
+  },
+  "created_at": "2026-12-17T11:05:00Z"
+}
+```
+
+`actor`, `exchange_request` and `synthetic_dataset` are nullable when their
+linked row was deleted; `actor_username` is then `null`. `metadata` is a small
+validated safe JSON object (JSON object, depth ≤ 4, ≤50 items, strings ≤500
+chars, finite numbers, no path/content/token/credential/session/justification/
+PII keys). Lifecycle events use safe status metadata; download/report events use
+the shapes shown in §8.7/§8.8. Responses never contain raw rows, file bytes,
+storage paths, justification or internal errors.
 
 ## 9. Meta endpoints
 
@@ -1048,7 +1231,9 @@ remain. OpenAPI documents all five paths under the `exchange` tag.
   },
   "datasets": "http://127.0.0.1:8000/api/v1/datasets/",
   "evaluations": "http://127.0.0.1:8000/api/v1/evaluations/",
-  "exchange_requests": "http://127.0.0.1:8000/api/v1/exchange/requests/"
+  "exchange_requests": "http://127.0.0.1:8000/api/v1/exchange/requests/",
+  "exchange_history": "http://127.0.0.1:8000/api/v1/exchange/history/",
+  "exchange_audit_events": "http://127.0.0.1:8000/api/v1/exchange/audit-events/"
 }
 ```
 
@@ -1135,7 +1320,34 @@ $evaluation = Invoke-RestMethod -Method Post "$base/api/v1/synthetic/$($syntheti
     random_seed = 123456
   } | ConvertTo-Json)
 Invoke-RestMethod "$base/api/v1/evaluations/$($evaluation.id)/results/" -Headers $headers
+
+# 9. Another authenticated user requests access to the synthetic dataset
+$exchange = Invoke-RestMethod -Method Post "$base/api/v1/exchange/requests/" `
+  -Headers $requesterHeaders `
+  -ContentType "application/json" `
+  -Body (@{
+    synthetic_dataset = $synthetic.id
+    justification = "Approved research collaboration"
+  } | ConvertTo-Json)
+
+# 10. Dataset owner (or admin) approves; requester then downloads and reads the report
+Invoke-RestMethod -Method Post "$base/api/v1/exchange/requests/$($exchange.id)/approve/" `
+  -Headers $headers
+Invoke-WebRequest "$base/api/v1/exchange/requests/$($exchange.id)/download/" `
+  -Headers $requesterHeaders `
+  -OutFile ".\approved-exchange.csv"
+Invoke-RestMethod "$base/api/v1/exchange/requests/$($exchange.id)/evaluation-report/" `
+  -Headers $requesterHeaders
+
+# 11. Read exchange history and audit history (scoped to the authenticated user)
+Invoke-RestMethod "$base/api/v1/exchange/history/" -Headers $requesterHeaders
+Invoke-RestMethod "$base/api/v1/exchange/audit-events/" -Headers $requesterHeaders
 ```
+
+Here `$requesterHeaders` is the token header for the other user (who must not
+own the dataset). The requester cannot use the existing owner-only synthetic
+download endpoint; owners/admins keep using that endpoint and receive 404 on the
+exchange download endpoint.
 
 ### Session-authenticated browser example
 
@@ -1176,6 +1388,9 @@ Token authentication is simpler for scripts and does not need CSRF.
 | Evaluation timeout | 300 seconds (synchronous) |
 | Exchange request justification | 2,000 characters (optional, trimmed) |
 | Pending exchange requests per requester and synthetic dataset | 1 |
+| Exchange download streaming chunk / verification | 1 MiB chunks; full SHA-256 + size match before streaming |
+| Exchange audit metadata | JSON object; depth ≤ 4; ≤50 items per container; strings ≤500 chars; finite numbers; forbidden sensitive keys rejected |
+| Exchange audit filter `actor` | positive integer user ID |
 | List page size | 20 (max 100) |
 
 | Resource | Permission |
@@ -1191,4 +1406,8 @@ Token authentication is simpler for scripts and does not need CSRF.
 | Exchange request list/detail | Requester, dataset owner or staff/admin (unrelated users get empty list/404) |
 | Exchange request approve/reject | Synthetic dataset owner or staff/admin |
 | Exchange request cancel | Original requester only |
-| Admin site | Django staff/superuser |
+| Exchange download | Original requester only, and only when request is `approved`; unrelated/owner/admin get 404 |
+| Exchange evaluation report | Approved requester; dataset owner or staff/admin; unrelated users get 404 |
+| Exchange history | Authenticated; requester/owner/admin visibility scope; read-only |
+| Exchange audit events | Authenticated; requester/owner/admin visibility scope (deleted-request events admin-only); read-only |
+| Admin site | Django staff/superuser; exchange audit events are read-only |

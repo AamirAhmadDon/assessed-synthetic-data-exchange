@@ -89,6 +89,64 @@ class ExchangeRequestNotFoundError(ExchangeError):
     default_message = "The exchange request was not found."
 
 
+class ExchangeNotApprovedError(ExchangeError):
+    """The requester's exchange request is not approved for access."""
+
+    code = "exchange_not_approved"
+    status_code = status.HTTP_409_CONFLICT
+    default_message = (
+        "The exchange request is not approved for synthetic dataset access."
+    )
+
+
+class ExchangeDownloadUnavailableError(ExchangeError):
+    """The approved exchange artifact is missing, corrupt or unverifiable."""
+
+    code = "exchange_download_unavailable"
+    status_code = status.HTTP_409_CONFLICT
+    default_message = "The synthetic dataset is not available for download."
+
+
+class ExchangeReportNotFoundError(ExchangeError):
+    """The requested evaluation report does not belong to this exchange."""
+
+    code = "exchange_report_not_found"
+    status_code = status.HTTP_404_NOT_FOUND
+    default_message = "The evaluation report was not found."
+
+
+class ExchangeReportUnavailableError(ExchangeError):
+    """No completed evaluation report is available for this exchange."""
+
+    code = "exchange_report_unavailable"
+    status_code = status.HTTP_409_CONFLICT
+    default_message = (
+        "No completed evaluation report is available for this exchange."
+    )
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        evaluation_status: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.evaluation_status = evaluation_status
+
+
+class ExchangeAuditError(ExchangeError):
+    """An audit event could not be persisted safely."""
+
+    code = "exchange_audit_failed"
+    status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+    default_message = "The exchange audit event could not be recorded."
+
+    def __init__(self, message: str | None = None, *, code: str | None = None) -> None:
+        # Audit failures are internal; never surface arbitrary lower-level
+        # messages to API clients.
+        super().__init__(None, code=code)
+
+
 class ExchangeAPIError(APIException):
     """DRF response wrapper for a safe exchange-request failure."""
 
@@ -102,20 +160,31 @@ class ExchangeAPIError(APIException):
         *,
         code: str | None = None,
         response_status: int | None = None,
+        extra: dict | None = None,
     ) -> None:
         if response_status is not None:
             self.status_code = response_status
-        self.detail = {
+        detail = {
             "code": code or self.default_code,
             "message": message or self.default_detail,
         }
-        super().__init__(self.detail)
+        if extra:
+            detail.update(extra)
+        super().__init__(detail)
+        # Keep the raw mapping so nullable fields (for example
+        # ``evaluation_status: null``) are not coerced to strings by DRF's
+        # error-detail conversion.
+        self.detail = detail
 
 
 def as_api_error(exc: ExchangeError) -> ExchangeAPIError:
     """Convert a service exception without exposing internal details."""
+    extra = {}
+    if hasattr(exc, "evaluation_status"):
+        extra["evaluation_status"] = exc.evaluation_status
     return ExchangeAPIError(
         exc.message,
         code=exc.code,
         response_status=exc.status_code,
+        extra=extra or None,
     )

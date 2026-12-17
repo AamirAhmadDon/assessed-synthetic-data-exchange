@@ -9,8 +9,8 @@ transaction/locking behaviour for creating and deciding exchange requests:
 4. persist the decision actor and timestamp atomically.
 
 No dataset contents, files or internal paths are read into responses or stored
-on the request. An approved request is an authorization record only; download
-delivery is intentionally outside Sprint 3A.
+on the request. Lifecycle events are persisted atomically with state changes;
+secure delivery and report retrieval live in sibling service modules.
 """
 
 from __future__ import annotations
@@ -32,7 +32,8 @@ from apps.exchange.exceptions import (
     ExchangeRequestNotFoundError,
     ExchangeStateError,
 )
-from apps.exchange.models import ExchangeRequest
+from apps.exchange.models import ExchangeAuditEvent, ExchangeRequest
+from apps.exchange.services.audit import record_audit_event
 from apps.synthesis.models import SyntheticDataset
 
 
@@ -122,13 +123,26 @@ def _finalize(
     *,
     status_value: str,
     actor,
+    event_type: str,
 ) -> ExchangeRequest:
+    previous_status = exchange.status
     now = timezone.now()
     exchange.status = status_value
     exchange.decided_by = actor
     exchange.decided_at = now
     exchange.save(
         update_fields=["status", "decided_by", "decided_at", "updated_at"]
+    )
+    # The caller holds the surrounding transaction; an audit failure rolls the
+    # status change back rather than persisting an unaudited decision.
+    record_audit_event(
+        actor=actor,
+        exchange_request=exchange,
+        event_type=event_type,
+        metadata={
+            "previous_status": previous_status,
+            "new_status": status_value,
+        },
     )
     return exchange
 
@@ -160,35 +174,47 @@ def create_exchange_request(
     if not is_synthetic_dataset_eligible(synthetic):
         raise ExchangeDatasetIneligibleError()
 
-    try:
-        with transaction.atomic():
-            if ExchangeRequest.objects.filter(
-                requester=requester,
-                synthetic_dataset=synthetic,
-                status=ExchangeRequest.Status.PENDING,
-            ).exists():
-                raise ExchangeDuplicateRequestError()
-            return ExchangeRequest.objects.create(
-                requester=requester,
-                synthetic_dataset=synthetic,
-                owner=owner,
-                status=ExchangeRequest.Status.PENDING,
-                justification=cleaned_justification,
-            )
-    except IntegrityError as exc:
-        # A concurrent request can create the pending row between the check and
-        # insert; the partial unique constraint is the final backstop.
-        if not SyntheticDataset.objects.filter(pk=synthetic.pk).exists():
-            raise ExchangeDatasetNotFoundError() from exc
+    with transaction.atomic():
         if ExchangeRequest.objects.filter(
             requester=requester,
             synthetic_dataset=synthetic,
             status=ExchangeRequest.Status.PENDING,
         ).exists():
-            raise ExchangeDuplicateRequestError() from exc
-        raise ExchangeRequestError(
-            "The exchange request could not be created."
-        ) from exc
+            raise ExchangeDuplicateRequestError()
+
+        try:
+            # Use a savepoint so a concurrent duplicate insert does not poison
+            # the surrounding transaction while we classify the conflict.
+            with transaction.atomic():
+                exchange = ExchangeRequest.objects.create(
+                    requester=requester,
+                    synthetic_dataset=synthetic,
+                    owner=owner,
+                    status=ExchangeRequest.Status.PENDING,
+                    justification=cleaned_justification,
+                )
+        except IntegrityError as exc:
+            # A concurrent request can create the pending row between the check
+            # and insert; the partial unique constraint is the final backstop.
+            if not SyntheticDataset.objects.filter(pk=synthetic.pk).exists():
+                raise ExchangeDatasetNotFoundError() from exc
+            if ExchangeRequest.objects.filter(
+                requester=requester,
+                synthetic_dataset=synthetic,
+                status=ExchangeRequest.Status.PENDING,
+            ).exists():
+                raise ExchangeDuplicateRequestError() from exc
+            raise ExchangeRequestError(
+                "The exchange request could not be created."
+            ) from exc
+
+        record_audit_event(
+            actor=requester,
+            exchange_request=exchange,
+            event_type=ExchangeAuditEvent.EventType.REQUEST_CREATED,
+            metadata={"status": ExchangeRequest.Status.PENDING},
+        )
+        return exchange
 
 
 def approve_exchange_request(*, request_id, actor) -> ExchangeRequest:
@@ -214,6 +240,7 @@ def approve_exchange_request(*, request_id, actor) -> ExchangeRequest:
             exchange,
             status_value=ExchangeRequest.Status.APPROVED,
             actor=actor,
+            event_type=ExchangeAuditEvent.EventType.REQUEST_APPROVED,
         )
 
 
@@ -236,6 +263,7 @@ def reject_exchange_request(*, request_id, actor) -> ExchangeRequest:
             exchange,
             status_value=ExchangeRequest.Status.REJECTED,
             actor=actor,
+            event_type=ExchangeAuditEvent.EventType.REQUEST_REJECTED,
         )
 
 
@@ -257,4 +285,5 @@ def cancel_exchange_request(*, request_id, actor) -> ExchangeRequest:
             exchange,
             status_value=ExchangeRequest.Status.CANCELLED,
             actor=actor,
+            event_type=ExchangeAuditEvent.EventType.REQUEST_CANCELLED,
         )

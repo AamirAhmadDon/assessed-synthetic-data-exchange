@@ -1,14 +1,16 @@
-# ASDE Database Design (Sprint 1 + Sprint 2 Stages A–D + Sprint 3 Stage A)
+# ASDE Database Design (Sprint 1 + Sprint 2 Stages A–D + Sprint 3 Stages A–B)
 
 ## 1. Overview
 
 Sprint 1 uses **PostgreSQL** as the system of record for accounts, dataset
 metadata and profiling reports. Stage B adds generated-dataset provenance
-metadata, Stage D adds persisted evaluation jobs with aggregate metrics, and
+metadata, Stage D adds persisted evaluation jobs with aggregate metrics,
 Sprint 3 Stage A adds persisted exchange requests and owner/administrator
-decisions. Uploaded CSV bytes and temporary evaluation input copies are
-deliberately **not** stored in the database; uploaded/generated CSVs live in
-private Django file storage and are referenced by a relative path.
+decisions, and Stage 3B adds an append-only exchange audit-event table. Uploaded
+CSV bytes and temporary evaluation input copies are deliberately **not** stored
+in the database; uploaded/generated CSVs live in private Django file storage and
+are referenced by a relative path. Audit metadata stores only small validated
+JSON identifiers/counts/statuses, never dataset contents or storage paths.
 
 Design goals:
 
@@ -34,6 +36,9 @@ erDiagram
     AUTH_USER ||--o{ EXCHANGE_EXCHANGEREQUEST : "owns"
     AUTH_USER |o--o{ EXCHANGE_EXCHANGEREQUEST : "decides"
     SYNTHESIS_SYNTHETICDATASET ||--o{ EXCHANGE_EXCHANGEREQUEST : "requested in"
+    AUTH_USER |o--o{ EXCHANGE_EXCHANGEAUDITEVENT : "acts in"
+    EXCHANGE_EXCHANGEREQUEST |o--o{ EXCHANGE_EXCHANGEAUDITEVENT : "audits"
+    SYNTHESIS_SYNTHETICDATASET |o--o{ EXCHANGE_EXCHANGEAUDITEVENT : "provenance"
 
     AUTH_USER {
         int id PK
@@ -135,6 +140,16 @@ erDiagram
         timestamptz decided_at
         timestamptz created_at
         timestamptz updated_at
+    }
+
+    EXCHANGE_EXCHANGEAUDITEVENT {
+        uuid id PK
+        int actor_id FK
+        uuid exchange_request_id FK
+        uuid synthetic_dataset_id FK
+        varchar event_type
+        jsonb metadata
+        timestamptz created_at
     }
 ```
 
@@ -362,7 +377,42 @@ ForeignKey indexes are also created by Django. Deleting a requester, owner,
 synthetic dataset or its source dataset cascades to exchange requests. Deleting
 the decision actor sets `decided_by_id` to null while preserving the terminal
 status and `decided_at`. No delete endpoint is exposed for exchange requests in
-Stage 3A.
+Stages 3A–3B.
+
+### 3.8 `exchange_exchangeauditevent`
+
+Append-only audit record for exchange lifecycle, successful delivery and
+successful report access. New rows are inserted only by the audit service; model
+`save()`/`delete()` guards reject updates/deletes and Django admin is read-only.
+No raw dataset rows, file contents, storage paths, credentials, justification or
+session identifiers are stored.
+
+| Column | Type | Constraints / notes |
+|---|---|---|
+| `id` | uuid PK | `uuid4`, non-sequential public identifier. |
+| `actor_id` | int | Nullable FK → `auth_user(id)` `ON DELETE SET NULL`, related name `exchange_audit_events`. User who performed the action; `NULL` allowed for a system event or after actor deletion. |
+| `exchange_request_id` | uuid | Nullable FK → `exchange_exchangerequest(id)` `ON DELETE SET NULL`, related name `audit_events`. Request whose activity is recorded; becomes `NULL` if the request is later deleted. |
+| `synthetic_dataset_id` | uuid | Nullable FK → `synthesis_syntheticdataset(id)` `ON DELETE SET NULL`, related name `exchange_audit_events`. Provenance dataset; becomes `NULL` if the synthetic dataset is later deleted. |
+| `event_type` | varchar(40) | Indexed. Choices `request_created`, `request_approved`, `request_rejected`, `request_cancelled`, `dataset_downloaded`, `evaluation_report_accessed`. |
+| `metadata` | jsonb | `NOT NULL`, default `{}`. Small validated safe metadata object (see §4.8); never raw content or sensitive keys. |
+| `created_at` | timestamptz | Indexed; inserted automatically; default ordering newest first. |
+
+Indexes and constraints:
+
+| Name | Columns / definition | Purpose |
+|---|---|---|
+| `exchange_exchangeauditevent_pkey` | `id` | Primary key. |
+| `exaudit_request_created_idx` | `exchange_request_id`, `created_at DESC` | Audit history for one exchange request. |
+| `exaudit_synthetic_created_idx` | `synthetic_dataset_id`, `created_at DESC` | Audit history for one synthetic dataset. |
+| `exaudit_actor_created_idx` | `actor_id`, `created_at DESC` | Audit history by acting user. |
+| `exaudit_event_created_idx` | `event_type`, `created_at DESC` | Audit history by event type. |
+| `exchange_audit_valid_event` | `CHECK (event_type IN ('request_created','request_approved','request_rejected','request_cancelled','dataset_downloaded','evaluation_report_accessed'))` | Reject unsupported event types even via direct ORM/SQL. |
+
+ForeignKey indexes are also created by Django. Because all three foreign keys
+use `ON DELETE SET NULL`, audit events survive deletion of the request,
+synthetic dataset or actor. Deleted-request events are retained for explicit
+administrators only (see §6). Audit writes are atomic with lifecycle transitions
+or abort successful delivery/report responses on failure.
 
 ## 4. JSON document shapes
 
@@ -812,6 +862,34 @@ distance `0.0` and are included in near-duplicate counts under the recorded
 storage; the service uses a private temporary directory per run and deletes it
 on every outcome.
 
+### 4.8 `exchange_exchangeauditevent.metadata`
+
+Small, explicitly constructed JSON object validated by
+`apps.exchange.services.audit` before insert. Limits: JSON object only, nesting
+depth ≤ 4, ≤50 items per object or array, strings ≤500 characters, only JSON
+scalars/lists/dicts with finite numbers. Forbidden keys are rejected by name
+(including `path`/storage/path variants, `raw`/`rows`/`records`/`content`/`file`
+variants, tokens/passwords/secrets/authorization/cookies/session IDs,
+justification, and email/phone/address). Event metadata shapes:
+
+```json
+{"status": "pending"}
+{"previous_status": "pending", "new_status": "approved"}
+{"previous_status": "pending", "new_status": "rejected"}
+{"previous_status": "pending", "new_status": "cancelled"}
+{"file_size": 18234, "checksum_verified": true}
+{
+  "evaluation_id": "5b0c2c54-65d9-4b9e-9a8a-4b8c2e6e1f23",
+  "selection": "latest_completed",
+  "evaluation_status": "completed"
+}
+```
+
+No metadata field contains raw dataset rows, file bytes, storage paths,
+credentials, session identifiers, justification or evaluation metrics. Actor
+usernames are not stored in metadata; the API derives the actor username from
+the linked user or returns `null` after actor deletion.
+
 ## 5. Lifecycle and state transitions
 
 ### 5.1 Validation status
@@ -873,8 +951,17 @@ action attempts return 409 `exchange_not_pending`. Because the partial unique
 constraint applies only to `pending`, a requester may create a new pending
 request after a previous request is approved, rejected or cancelled.
 Approval re-checks synthetic-dataset eligibility and returns 409 if the source
-is no longer validated, dimensions are non-empty or the private file is
+is no longer validated, dimensions are non-positive or the private file is
 missing. No row is created when request/eligibility validation fails.
+
+Each create/approve/reject/cancel persists its corresponding
+`ExchangeAuditEvent` inside the same `transaction.atomic()`; if the audit insert
+fails, the request row/transition rolls back and the API returns safe 500
+`exchange_audit_failed`. An approved request can be downloaded by its requester
+(download does not change request status) and can have its persisted evaluation
+report retrieved; those operations write `dataset_downloaded` /
+`evaluation_report_accessed` events only on success. Failed download/report
+attempts do not change request state and create no audit event.
 
 ### 5.5 Deletion
 
@@ -883,12 +970,16 @@ missing. No row is created when request/eligibility validation fails.
 rows. Deleting a `SyntheticDataset` cascades to its `EvaluationJob` and
 `ExchangeRequest` rows. Deleting a requester or dataset owner cascades to their
 exchange requests; deleting a decision actor sets `decided_by_id` to null while
-preserving the terminal status and `decided_at`. The source file and generated
-files are removed after the surrounding transaction commits, so a rolled-back
-deletion does not destroy files. If database persistence of a new synthetic row
-fails after its file is written, the service idempotently removes the
-uncommitted candidate file. Deleting a user cascades to their datasets,
-reports, generated rows, evaluation jobs, exchange requests and API tokens.
+preserving the terminal status and `decided_at`. `ExchangeAuditEvent` rows are
+**not** cascaded: their actor, exchange-request and synthetic-dataset foreign
+keys use `ON DELETE SET NULL`, so event type, safe metadata and timestamp survive
+with null provenance. The source file and generated files are removed after the
+surrounding transaction commits, so a rolled-back deletion does not destroy
+files. If database persistence of a new synthetic row fails after its file is
+written, the service idempotently removes the uncommitted candidate file.
+Deleting a user cascades to their datasets, reports, generated rows, evaluation
+jobs, exchange requests and API tokens, while exchange audit events attributed
+to the user remain with `actor_id` null.
 
 ### 5.6 Retention
 
@@ -902,7 +993,12 @@ reports, generated rows, evaluation jobs, exchange requests and API tokens.
   Temporary evaluation input copies are deleted at the end of the run.
 - Exchange requests are append-only records whose only updates are pending →
   terminal decision transitions; terminal decisions are not editable via the
-  API. There is no exchange-request delete endpoint in Stage 3A.
+  API. There is no exchange-request delete endpoint in Stages 3A–3B.
+- Exchange audit events are append-only and retained indefinitely after
+  request/dataset/actor deletion via nullable provenance. There is no API or
+  admin delete/edit path; application model guards reject instance updates and
+  deletes. Failed/unauthenticated download and report attempts are not stored.
+  Events whose request was deleted remain visible to administrators only.
 
 ## 6. Access-control model
 
@@ -919,6 +1015,20 @@ reports, generated rows, evaluation jobs, exchange requests and API tokens.
   reject. Creating a request requires the target synthetic dataset to exist and
   to be owned by another user (the ability to request access does not grant
   visibility of the synthetic dataset record or its file).
+- Exchange history uses the same request visibility scoping and filters. Audit
+  event queries are scoped first: explicit administrators see all events;
+  non-administrators see only events whose non-deleted exchange request has
+  them as requester or owner. Events with deleted/null requests are
+  administrator-only. Audit API is read-only; no write methods are exposed.
+- Exchange download (`GET .../download/`) is requester-only and requires
+  `status = approved`; owners/administrators use the existing synthetic download
+  path and receive 404 here. The service re-checks eligibility and verifies
+  checksum/size before streaming.
+- Exchange report retrieval (`GET .../evaluation-report/`) allows unrelated
+  users to receive 404; the requester must have `approved` status, while the
+  dataset owner or explicit administrator retains existing evaluation access.
+  Only persisted `EvaluationJob` rows for the exchange's synthetic dataset are
+  eligible; the ML worker is never called.
 - Staff users (`is_staff`) and users with the ASDE `admin` role may access all
   datasets, synthetic datasets, evaluation jobs and exchange requests through
   the API.
@@ -934,7 +1044,10 @@ reports, generated rows, evaluation jobs, exchange requests and API tokens.
   `apps/profiling/migrations/0001_initial.py`,
   `apps/synthesis/migrations/0001_initial.py`,
   `apps/evaluation/migrations/0001_initial.py`,
-  `apps/exchange/migrations/0001_initial.py`, plus Django/DRF built-ins.
+  `apps/exchange/migrations/0001_initial.py`,
+  `apps/exchange/migrations/0002_exchangeauditevent.py`, plus Django/DRF
+  built-ins. The Stage 3B migration adds only `exchange_exchangeauditevent`,
+  its indexes and event-type check constraint; no existing tables are altered.
 - Apply with `python manage.py migrate`.
 - Verify no model drift with `python manage.py makemigrations --check --dry-run`.
 - JSON columns use PostgreSQL `jsonb`, queried via Django `JSONField`.

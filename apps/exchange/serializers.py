@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from rest_framework import serializers
 
-from apps.exchange.models import ExchangeRequest
+from apps.evaluation.serializers import EvaluationResultSerializer
+from apps.exchange.models import ExchangeAuditEvent, ExchangeRequest
 
 
 class StrictCharField(serializers.CharField):
@@ -120,8 +121,145 @@ class ExchangeRequestSerializer(serializers.ModelSerializer):
         return obj.decided_by.username
 
 
+class ExchangeHistoryFilterSerializer(serializers.Serializer):
+    """Validated query filters for exchange history."""
+
+    status = serializers.ChoiceField(
+        choices=ExchangeRequest.Status.choices,
+        required=False,
+    )
+    synthetic_dataset = StrictUUIDField(required=False)
+    role = serializers.ChoiceField(
+        choices=("requester", "owner"),
+        required=False,
+    )
+    created_after = serializers.DateTimeField(required=False)
+    created_before = serializers.DateTimeField(required=False)
+
+    def validate(self, attrs):
+        after = attrs.get("created_after")
+        before = attrs.get("created_before")
+        if after is not None and before is not None and after > before:
+            raise serializers.ValidationError(
+                "created_after must not be later than created_before."
+            )
+        return attrs
+
+
+class ExchangeAuditEventFilterSerializer(serializers.Serializer):
+    """Validated query filters for exchange audit events."""
+
+    event_type = serializers.ChoiceField(
+        choices=ExchangeAuditEvent.EventType.choices,
+        required=False,
+    )
+    exchange_request = StrictUUIDField(required=False)
+    synthetic_dataset = StrictUUIDField(required=False)
+    actor = serializers.IntegerField(required=False, min_value=1)
+    created_after = serializers.DateTimeField(required=False)
+    created_before = serializers.DateTimeField(required=False)
+
+    def validate(self, attrs):
+        after = attrs.get("created_after")
+        before = attrs.get("created_before")
+        if after is not None and before is not None and after > before:
+            raise serializers.ValidationError(
+                "created_after must not be later than created_before."
+            )
+        return attrs
+
+
+class ExchangeEvaluationReportFilterSerializer(serializers.Serializer):
+    """Optional explicit selection of one evaluation for an exchange."""
+
+    evaluation = StrictUUIDField(
+        required=False,
+        help_text=(
+            "Optional evaluation UUID. When omitted, the most recently "
+            "completed evaluation for the synthetic dataset is returned."
+        ),
+    )
+
+
+class ExchangeAuditEventSerializer(serializers.ModelSerializer):
+    """Safe read-only representation of an exchange audit event.
+
+    Only the event type, safe actor/provenance identifiers, validated metadata
+    and timestamp are exposed. No storage path, file content or raw dataset
+    row is stored or serialized.
+    """
+
+    actor = serializers.PrimaryKeyRelatedField(read_only=True)
+    actor_username = serializers.SerializerMethodField()
+    exchange_request = serializers.PrimaryKeyRelatedField(read_only=True)
+    synthetic_dataset = serializers.PrimaryKeyRelatedField(read_only=True)
+    event_type_display = serializers.CharField(
+        source="get_event_type_display",
+        read_only=True,
+    )
+
+    class Meta:
+        model = ExchangeAuditEvent
+        fields = [
+            "id",
+            "event_type",
+            "event_type_display",
+            "actor",
+            "actor_username",
+            "exchange_request",
+            "synthetic_dataset",
+            "metadata",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def get_actor_username(self, obj: ExchangeAuditEvent) -> str | None:
+        if obj.actor_id is None or obj.actor is None:
+            return None
+        return obj.actor.username
+
+
+class ExchangeEvaluationReportSerializer(EvaluationResultSerializer):
+    """Completed evaluation report attached to an authorized exchange request."""
+
+    exchange_request = serializers.SerializerMethodField()
+    selection = serializers.SerializerMethodField()
+    available_completed_evaluations = serializers.SerializerMethodField()
+    duration_ms = serializers.IntegerField(read_only=True)
+    status_display = serializers.CharField(
+        source="get_status_display",
+        read_only=True,
+    )
+
+    class Meta(EvaluationResultSerializer.Meta):
+        fields = [
+            *EvaluationResultSerializer.Meta.fields,
+            "status_display",
+            "duration_ms",
+            "exchange_request",
+            "selection",
+            "available_completed_evaluations",
+        ]
+        read_only_fields = fields
+
+    def get_exchange_request(self, obj) -> str:
+        return str(self.context["exchange_request"].id)
+
+    def get_selection(self, obj) -> str:
+        return self.context["selection"]
+
+    def get_available_completed_evaluations(self, obj) -> int:
+        return self.context["available_completed_evaluations"]
+
+
 class ExchangeErrorSerializer(serializers.Serializer):
     """Safe 4xx exchange error body."""
 
     code = serializers.CharField()
     message = serializers.CharField()
+
+
+class ExchangeReportErrorSerializer(ExchangeErrorSerializer):
+    """Safe report error body, optionally carrying an evaluation status."""
+
+    evaluation_status = serializers.CharField(required=False, allow_null=True)
