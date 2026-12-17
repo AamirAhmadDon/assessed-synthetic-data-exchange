@@ -1,21 +1,24 @@
 # ASDE — Assessed Synthetic Data Exchange
 
 ASDE is an academic web platform for uploading real-world tabular datasets,
-validating them, profiling their statistical structure, and generating synthetic
-tabular data through an isolated ML environment. Sprint 1 (Backend Foundation &
-Data Management) is complete. Sprint 2 Stage A adds the isolated ML/NLP
-environment and worker protocol; Stage B adds SDV-based synthetic generation;
-Stage C adds worker-based Presidio PII detection with reviewed Nepal-specific
-recognizers. Privacy/utility evaluation (Stage D) is not implemented yet.
+validating them, profiling their statistical structure, generating synthetic
+tabular data through an isolated ML environment, and evaluating utility and
+privacy risk empirically. Sprint 1 (Backend Foundation & Data Management) is
+complete. Sprint 2 Stage A adds the isolated ML/NLP environment and worker
+protocol; Stage B adds SDV-based synthetic generation; Stage C adds worker-based
+Presidio PII detection with reviewed Nepal-specific recognizers; Stage D adds
+bounded statistical-utility, TSTR, membership-inference distinguishability and
+distance-to-closest-record (DCR) evaluation.
 
 > Sprint 1 does **not** generate synthetic data and does **not** run privacy
 > attacks. Stage B generates synthetic CSVs, but it does **not** claim they are
 > anonymous. Stage C detects PII candidates for manual review; it is not an
-> anonymisation guarantee. Privacy and utility evaluation is Stage D work.
+> anonymisation guarantee. Stage D produces empirical aggregate metrics; its MIA
+> and DCR results are baselines, not formal anonymity or non-membership proofs.
 
 ## Current status
 
-Sprint 1 and Sprint 2 Stages A–C are implemented and verified:
+Sprint 1 and Sprint 2 Stages A–D are implemented and verified:
 
 - Django 5.2 LTS + Django REST Framework backend.
 - PostgreSQL persistence with Psycopg 3.
@@ -34,9 +37,14 @@ Sprint 1 and Sprint 2 Stages A–C are implemented and verified:
 - Synthetic generation with explicit Gaussian Copula and CTGAN selection,
   recorded seeds/configuration, checksum verification, bounded execution and
   private generated-file storage/download.
-- Automated tests: **178 passed** in the final local run.
+- Privacy and utility evaluation jobs comparing each synthetic dataset with its
+  source using statistical utility, TSTR classification/regression, a
+  membership-inference distinguishability baseline and DCR, with persisted
+  status/results, ownership isolation and bounded worker execution.
+- Automated tests: **261 passed** in the final local run.
 - Documentation for architecture, database design, API, Sprint 1 delivery,
-  Stage A verification, Stage B generation and Stage C PII detection.
+  Stage A verification, Stage B generation, Stage C PII detection and Stage D
+  privacy/utility evaluation.
 
 ## Feature summary
 
@@ -95,7 +103,32 @@ Sprint 1 and Sprint 2 Stages A–C are implemented and verified:
 - Bounded input/output rows, columns, bytes, CTGAN epochs and batch size.
 - Synchronous execution with a 600-second default generation timeout.
 - A generated dataset is a Stage B artifact, **not** a proof of anonymity.
-  Privacy/utility evaluation remains Stage D work.
+  Use Stage D evaluation to inspect empirical utility and privacy risk before
+  publication.
+
+### Privacy and utility evaluation
+
+- Explicit evaluation request against one synthetic dataset and its source:
+  optional target column and classification/regression task, optional seed;
+  seeds are generated and recorded when omitted.
+- Isolated-worker metrics: per-column statistical utility (numeric mean/std
+  differences and similarity, categorical total variation/coverage),
+  TSTR classification/regression, a documented membership-inference
+  distinguishability baseline and DCR (synthetic-to-source nearest-neighbor
+  distance with exact/near-duplicate rates).
+- Persisted `EvaluationJob` status (`pending`, `running`, `completed`,
+  `failed`), configuration, aggregate metrics, safe engine/warning metadata,
+  lifecycle timestamps and safe failure code/message.
+- Private temporary input copies with checksum verification before/after the
+  worker run; raw rows and category labels are never returned, persisted or
+  logged.
+- Bounded input bytes, rows, TSTR/MIA/DCR sample sizes and timeout; caps and
+  truncation are reported as warnings.
+- Owner-scoped API with cross-user 404 hiding, administrator review access,
+  dedicated status/results endpoints and a 409 response until results exist.
+- Results are empirical evidence only: MIA is a single non-adaptive
+  distinguishability classifier and DCR is an encoded, sampled nearest-neighbor
+  measure. Neither is a formal anonymity or differential-privacy guarantee.
 
 ## Technology stack
 
@@ -122,6 +155,7 @@ Sprint 1 and Sprint 2 Stages A–C are implemented and verified:
 â”‚   â”œâ”€â”€ accounts/          # registration, login, profiles, roles
 â”‚   â”œâ”€â”€ datasets/          # metadata, upload, validation, access
 â”‚   â”‚   â””â”€â”€ services/      # ingestion, schema inference, CSV validation
+â”‚   â”œâ”€â”€ evaluation/        # privacy/utility jobs, API, worker evaluation service
 â”‚   â”œâ”€â”€ ml_worker/         # subprocess client, safe environment, error contract
 â”‚   â”œâ”€â”€ profiling/         # report model, profiling engine, sensitive layer
 â”‚   â””â”€â”€ synthesis/         # generated datasets, API, worker generation service
@@ -291,6 +325,12 @@ Key variables:
 | `ASDE_SYNTHESIS_CTGAN_DEFAULT_EPOCHS` / `ASDE_SYNTHESIS_CTGAN_MAX_EPOCHS` | CTGAN epoch bounds (default 100 / 300). |
 | `ASDE_SYNTHESIS_CTGAN_DEFAULT_BATCH_SIZE` / `..._MIN_...` / `..._MAX_...` | CTGAN batch-size bounds (defaults 500 / 10 / 1000; multiples of 10). |
 | `ASDE_SYNTHESIS_MIN_CTGAN_ROWS` | Minimum source rows for CTGAN (default 2). |
+| `ASDE_EVALUATION_TIMEOUT_SECONDS` | Synchronous evaluation timeout (default 300 seconds). |
+| `ASDE_EVALUATION_MAX_INPUT_BYTES` | Maximum private source/synthetic copy size (default 25 MB, hard worker cap 100 MB). |
+| `ASDE_EVALUATION_MAX_ROWS` | Maximum rows read per dataset before truncation (default 50,000). |
+| `ASDE_EVALUATION_TSTR_MAX_ROWS` | Deterministic TSTR row cap per dataset (default 10,000). |
+| `ASDE_EVALUATION_MIA_MAX_ROWS` | Deterministic MIA sample cap per dataset (default 5,000). |
+| `ASDE_EVALUATION_DCR_MAX_ROWS` | Deterministic DCR sample cap per dataset (default 1,000). |
 | `ASDE_SENSITIVE_COLUMN_RULES_JSON` | Optional JSON override for column-name classification rules. |
 | `DJANGO_SECURE_SSL_REDIRECT`, `DJANGO_SESSION_COOKIE_SECURE`, `DJANGO_CSRF_COOKIE_SECURE`, `DJANGO_SECURE_HSTS_*` | HTTPS hardening switches. |
 
@@ -442,6 +482,7 @@ python -m pytest tests/test_api_integration.py -q
 python -m pytest tests/test_ml_worker.py -q
 python -m pytest tests/test_pii_detection.py -q
 python -m pytest tests/test_synthesis.py -q
+python -m pytest tests/test_evaluation.py -q
 ```
 
 The tests use PostgreSQL and create an isolated test database. The database role
@@ -455,13 +496,16 @@ failure fallbacks, API metadata and raw-value safety, plus real Presidio/Nepal
 recognizer smoke tests when `.venv-ml` exists. The general profiling suites use a
 deterministic fake PII worker so they stay fast and independent of Presidio.
 `tests/test_synthesis.py` uses the same fake worker for generation failure modes
-and runs real Gaussian Copula/CTGAN smoke tests when `.venv-ml` exists. The full
-suite skips the real-worker checks on machines without `.venv-ml`.
+and runs real Gaussian Copula/CTGAN smoke tests when `.venv-ml` exists.
+`tests/test_evaluation.py` covers deterministic service/API persistence,
+validation, failure/timeout/cleanup modes, sensitive-data prevention, worker
+payload validation and real `.venv-ml` statistical/TSTR/MIA/DCR smoke tests.
+The full suite skips the real-worker checks on machines without `.venv-ml`.
 
-Latest verified result (16 December 2026):
+Latest verified result (17 December 2026):
 
 ```text
-178 passed in 332.60s (0:05:32)
+261 passed in 438.62s (0:07:18)
 ```
 
 ## Security and production checklist
@@ -496,8 +540,14 @@ deployment still requires operation-specific configuration:
   timeout aligned with available CPU, memory and request-worker capacity.
 - Generated CSVs are private and only available through the authenticated
   download endpoint. Do not add a public media route.
-- A synthetic CSV is not automatically anonymous. Do not advertise a generated
-  dataset as safe or publishable before Stage D privacy/utility evaluation.
+- Evaluation runs on private temporary copies of the source and synthetic CSVs,
+  verifies checksums before and after the worker call, and accepts only
+  validated aggregate metrics, controlled warnings and safe engine versions.
+  Keep `ASDE_EVALUATION_*` limits and timeout aligned with available memory/CPU.
+- A synthetic CSV is not automatically anonymous, and Stage D evaluation is not
+  a formal anonymity proof. MIA is a single distinguishability baseline and DCR
+  is an encoded, sampled nearest-neighbor measure; do not publish or describe a
+  dataset as fully anonymous based on these metrics alone.
 - Profiling is synchronous in Sprint 1. Put a production queue in front of it
   before accepting large concurrent workloads.
 - CORS is intentionally not enabled in Sprint 1 because there is no browser
@@ -536,8 +586,15 @@ deployment still requires operation-specific configuration:
   1,000; batch size must be a multiple of 10.
 - Training rows above the cap are sampled deterministically and reported in
   `generation_metadata` as `training_rows_capped`.
-- Worker commands: `capabilities`, `generate` and `pii` (worker version
-  `0.3.0`, protocol version 1).
+- Evaluation: synchronous, 300-second default timeout; 25 MB maximum private
+  input copy per dataset; 50,000 rows read per dataset by default (truncated with
+  warnings); deterministic TSTR/MIA/DCR sample caps of 10,000/5,000/1,000 rows
+  per dataset; maximum 200 columns by default (hard worker cap 1,000).
+- Evaluation truncation/sample caps are reported in job `metadata.warnings`;
+  DCR near-duplicate counts use a fixed 0.05 scaled-distance threshold recorded
+  in the result, and exact matches compare canonical raw row keys.
+- Worker commands: `capabilities`, `evaluate`, `generate` and `pii` (worker
+  version `0.4.0`, protocol version 1).
 
 ## Benchmark dataset
 
@@ -555,19 +612,33 @@ placement, raw-file preservation and ingestion instructions.
 - [Sprint 2 Stage A — worker foundation](docs/sprint-2-stage-a.md)
 - [Sprint 2 Stage B — synthetic generation](docs/sprint-2-stage-b.md)
 - [Sprint 2 Stage C — worker-based PII detection](docs/sprint-2-stage-c.md)
+- [Sprint 2 Stage D — privacy and utility evaluation](docs/sprint-2-stage-d.md)
 - [Adult Census benchmark instructions](docs/benchmark-dataset.md)
 
 ## Known limitations
 
-- No privacy attacks or utility evaluation yet; Stage D is not implemented.
+- Evaluation is empirical and bounded, not a formal privacy guarantee. MIA is a
+  single non-adaptive logistic-regression distinguishability baseline (source
+  rows vs synthetic rows) and does not model adaptive attackers, shadow models
+  or differential privacy. DCR is a sampled nearest-neighbor distance in a
+  deterministic scaled numeric/one-hot encoded feature space and depends on
+  encoding, rows and caps; it is not a non-membership or reidentification proof.
+  Statistical utility compares aggregate marginals, not semantic equivalence or
+  full joint distributions. TSTR uses simple baseline models, one target column
+  and a deterministic split.
+- Evaluation is synchronous and bounded; large inputs are truncated/subsampled
+  with warnings and there is no queue, progress streaming, cancellation or
+  background worker. Evaluation is available for classification/regression
+  targets configured on the source schema; datasets with insufficient rows or
+  classes return `unavailable` TSTR/MIA/DCR statuses.
 - Synthetic generation is synchronous and bounded. Large datasets/CTGAN runs
   can time out; there is no queue, progress reporting or cancellation.
 - Synthetic rows are not automatically anonymous. High-cardinality text,
-  identifier-like columns and rare categories can be reproduced; Stage D must
-  measure empirical privacy and utility before publication.
-- The ML/NLP worker exposes `capabilities`, `generate` and `pii`. Profiling uses
-  the worker for Presidio PII detection; if it fails and fallback is enabled,
-  regex/column-name heuristics still run with safe metadata. With
+  identifier-like columns and rare categories can be reproduced; use Stage D
+  results as one input to manual review, not as an anonymity certificate.
+- The ML/NLP worker exposes `capabilities`, `evaluate`, `generate` and `pii`.
+  Profiling uses the worker for Presidio PII detection; if it fails and fallback
+  is enabled, regex/column-name heuristics still run with safe metadata. With
   `ASDE_PII_FALLBACK_TO_REGEX=False`, worker failure fails profiling safely.
 - Profiling is synchronous; no Celery/queue implementation yet.
 - No frontend or CORS configuration yet.
@@ -608,10 +679,13 @@ placement, raw-file preservation and ingestion instructions.
 | Synthesis timeout | Raise `ASDE_SYNTHESIS_TIMEOUT_SECONDS` only after checking rows, training cap, epochs and machine capacity. A 504 means no synthetic row was stored and partial temporary output was removed. |
 | CTGAN request rejected | Use `batch_size` between 10 and 1,000, a multiple of 10, `epochs` between 1 and the configured maximum, and at least two source records. |
 | Synthesis returns 409 | The source must be validated and its stored checksum must match the private copy. Re-validate or re-upload a damaged dataset. |
+| Evaluation returns 409 `evaluation_not_completed` | Results are only available after `status` is `completed`; poll the evaluation status endpoint. Other 409s indicate the source/synthetic dataset is unvalidated, unreadable, oversized or failed its integrity check. |
+| Evaluation timeout | Raise `ASDE_EVALUATION_TIMEOUT_SECONDS` only after checking row caps, columns and machine capacity. A 504 records a failed job and removes temporary copies. |
+| Evaluation TSTR/MIA/DCR `unavailable` | The dataset is too small or lacks at least two target classes/non-null rows; inspect the safe `reason` field. Other metrics may still be `completed`. |
 | Swagger UI assets do not load | Swagger UI loads its JavaScript from a CDN; ensure browser network access. |
 | Static/admin styles missing | Run `python manage.py collectstatic` for a production static host. |
 
 ## Project identity
 
 **ASDE - Assessed Synthetic Data Exchange**
-**Current milestone: Sprint 1 complete; Sprint 2 Stages A–C implemented (worker, synthetic generation, PII detection)**
+**Current milestone: Sprint 1 complete; Sprint 2 Stages A–D implemented (worker, synthetic generation, PII detection, privacy/utility evaluation)**

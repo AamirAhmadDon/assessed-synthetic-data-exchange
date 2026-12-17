@@ -1,4 +1,4 @@
-# ASDE API Documentation (Sprint 1 + Sprint 2 Stages A–C)
+# ASDE API Documentation (Sprint 1 + Sprint 2 Stages A–D)
 
 Base URL: `http://127.0.0.1:8000`
 
@@ -589,7 +589,7 @@ path is never returned, and there is no public `/media/` route.
       "pandas_version": "2.3.3",
       "python_version": "3.12.10"
     },
-    "worker": {"version": "0.3.0", "protocol_version": 1, "duration_ms": 3900},
+    "worker": {"version": "0.4.0", "protocol_version": 1, "duration_ms": 3900},
     "source_checksum_sha256": "d4e5f6...",
     "source_checksum_configured": true,
     "source_checksum_verified": true,
@@ -609,9 +609,263 @@ aggregate worker metadata, never source values or full SDV metadata. See
 [sprint-2-stage-b.md](sprint-2-stage-b.md) for safeguards, limits and privacy
 limitations.
 
-## 7. Meta endpoints
+## 7. Privacy and utility evaluation API
 
-### 7.1 API root
+Stage D evaluates one synthetic dataset against its source dataset using the
+isolated Python 3.12 worker. All endpoints require authentication and follow
+source/synthetic ownership. Cross-user access returns **404**. Only aggregate
+metrics and safe metadata are stored and returned; temporary input copies,
+raw rows, category labels and internal paths are never exposed.
+
+Evaluation is synchronous and bounded. `POST` returns after the worker run:
+successful jobs are `completed`; handled failures are persisted as `failed` and
+return a safe error response (400/409/500/503/504). Jobs that failed or are not
+yet completed are visible through list/detail, but `GET .../results/` returns
+**409** `evaluation_not_completed` until status is `completed`.
+
+Safe evaluation error body:
+
+```json
+{
+  "code": "evaluation_timeout",
+  "message": "Privacy and utility evaluation timed out."
+}
+```
+
+Codes and statuses:
+
+| Code | HTTP | Meaning |
+|---|---:|---|
+| `evaluation_invalid_request` | 400 | Unknown target column, task type without target, regression on a non-numeric target, invalid seed/config. |
+| DRF field errors | 400 | Malformed JSON/field types or values rejected by the request serializer. |
+| `evaluation_conflict` | 409 | Source not validated; source/synthetic file missing, empty, oversized or checksum mismatch; malformed schema. |
+| `evaluation_not_completed` | 409 | Results requested for a job whose status is not `completed`. |
+| `evaluation_failed` | 500 | Worker command/protocol error, unexpected service error, or invalid worker metrics. |
+| `evaluation_worker_unavailable` | 503 | Worker interpreter or required ML packages unavailable. |
+| `evaluation_timeout` | 504 | Worker exceeded `ASDE_EVALUATION_TIMEOUT_SECONDS`. |
+
+### 7.1 List evaluations for a synthetic dataset
+
+`GET /api/v1/synthetic/{synthetic_id}/evaluations/`
+
+Response **200**: array of evaluation job objects for that synthetic dataset,
+newest first (not paginated). **404** if the synthetic dataset is missing or not
+visible.
+
+### 7.2 Create an evaluation
+
+`POST /api/v1/synthetic/{synthetic_id}/evaluations/`
+
+All fields are optional:
+
+```json
+{
+  "target_column": "income",
+  "task_type": "classification",
+  "random_seed": 123456
+}
+```
+
+- `target_column`: must exist in the source schema. Omit/null to run statistical
+  utility, MIA and DCR without TSTR (`tstr.status="not_configured"`).
+- `task_type`: `classification` (default when `target_column` is supplied) or
+  `regression`. Regression requires a numeric target (`integer`/`float`).
+  Specifying `task_type` without `target_column` is rejected.
+- `random_seed`: integer `0..4294967295`; a seed is generated and recorded when
+  omitted.
+
+Response **201**: evaluation job object with status `completed` and aggregate
+metadata (metrics are on the results endpoint). Request-body validation never
+creates a job row. Errors return the safe evaluation error body above.
+
+### 7.3 List the current user's evaluations
+
+`GET /api/v1/evaluations/`
+
+Response **200**: paginated list of visible evaluation job objects, newest
+first. Non-admin users see only jobs they own; staff/admin users see all jobs.
+
+### 7.4 Retrieve evaluation status
+
+`GET /api/v1/evaluations/{evaluation_id}/`
+
+Response **200**: evaluation job object. **404** if missing or not visible.
+Use this endpoint to inspect `status`, `failure_code`, `failure_message`,
+`configuration`, `metadata`, timestamps and `results_url`.
+
+Evaluation job object:
+
+```json
+{
+  "id": "9b2f4c1e-2c4a-4f77-9d0e-4a5b6c7d8e9f",
+  "owner_username": "demo",
+  "source_dataset": "3f54f7c8-2f7a-4a4d-9d1a-3b7b3f9a1c22",
+  "synthetic_dataset": "c0e6d5b8-7a53-4e60-8f8d-1a2b3c4d5e6f",
+  "status": "completed",
+  "status_display": "Completed",
+  "configuration": {
+    "target_column": "income",
+    "task_type": "classification",
+    "random_seed": 123456,
+    "limits": {
+      "max_input_bytes": 26214400,
+      "max_rows": 50000,
+      "max_columns": 200,
+      "tstr_max_rows": 10000,
+      "mia_max_rows": 5000,
+      "dcr_max_rows": 1000,
+      "dcr_near_duplicate_threshold": 0.05
+    }
+  },
+  "metadata": {
+    "worker": {"version": "0.4.0", "protocol_version": 1, "duration_ms": 4210},
+    "engine": {
+      "sklearn_version": "1.10.0",
+      "pandas_version": "2.3.3",
+      "numpy_version": "2.4.6",
+      "python_version": "3.12.10"
+    },
+    "warnings": [],
+    "source": {
+      "checksum_sha256": "<sha256>",
+      "checksum_configured": true,
+      "checksum_verified": true,
+      "size_bytes": 3974305
+    },
+    "synthetic": {
+      "checksum_sha256": "<sha256>",
+      "checksum_configured": true,
+      "checksum_verified": true,
+      "size_bytes": 18234
+    }
+  },
+  "failure_code": "",
+  "failure_message": "",
+  "started_at": "2026-12-17T10:15:00Z",
+  "completed_at": "2026-12-17T10:15:04Z",
+  "duration_ms": 4210,
+  "results_url": "http://127.0.0.1:8000/api/v1/evaluations/9b2f4c1e-2c4a-4f77-9d0e-4a5b6c7d8e9f/results/",
+  "created_at": "2026-12-17T10:15:00Z",
+  "updated_at": "2026-12-17T10:15:04Z"
+}
+```
+
+### 7.5 Retrieve evaluation results
+
+`GET /api/v1/evaluations/{evaluation_id}/results/`
+
+Response **200** for a `completed` job:
+
+```json
+{
+  "id": "9b2f4c1e-2c4a-4f77-9d0e-4a5b6c7d8e9f",
+  "source_dataset": "3f54f7c8-2f7a-4a4d-9d1a-3b7b3f9a1c22",
+  "synthetic_dataset": "c0e6d5b8-7a53-4e60-8f8d-1a2b3c4d5e6f",
+  "status": "completed",
+  "configuration": { "...": "same shape as the job object" },
+  "metrics": {
+    "summary": {
+      "columns": ["age", "city", "income"],
+      "column_count": 3,
+      "source_rows_read": 500,
+      "source_rows_used": 500,
+      "source_rows_truncated": false,
+      "synthetic_rows_read": 500,
+      "synthetic_rows_used": 500,
+      "synthetic_rows_truncated": false,
+      "target_column": "income",
+      "task_type": "classification"
+    },
+    "statistical_utility": {
+      "score": 0.91,
+      "mean_missing_rate_difference": 0.0,
+      "columns": [
+        {
+          "column": "age",
+          "column_type": "numeric",
+          "missing_rate_source": 0.0,
+          "missing_rate_synthetic": 0.0,
+          "missing_rate_difference": 0.0,
+          "similarity": 0.95,
+          "numeric": {
+            "source_mean": 38.2,
+            "synthetic_mean": 38.4,
+            "mean_difference": 0.2,
+            "source_std": 12.1,
+            "synthetic_std": 12.3,
+            "std_difference": 0.2,
+            "similarity": 0.95
+          },
+          "categorical": null
+        }
+      ]
+    },
+    "tstr": {
+      "status": "completed",
+      "reason": null,
+      "target_column": "income",
+      "task_type": "classification",
+      "train_rows": 500,
+      "test_rows": 125,
+      "metrics": {
+        "accuracy": 0.80,
+        "balanced_accuracy": 0.75,
+        "macro_f1": 0.74,
+        "class_count": 2
+      }
+    },
+    "mia": {
+      "status": "completed",
+      "reason": null,
+      "method": "distinguishability_logistic_regression",
+      "attack_auc": 0.55,
+      "attack_accuracy": 0.52,
+      "balanced_accuracy": 0.51,
+      "member_rows": 500,
+      "non_member_rows": 500,
+      "train_rows": 750,
+      "test_rows": 250
+    },
+    "dcr": {
+      "status": "completed",
+      "reason": null,
+      "method": "euclidean_scaled",
+      "direction": "synthetic_to_source",
+      "source_reference_rows": 500,
+      "synthetic_query_rows": 500,
+      "mean_distance": 0.42,
+      "median_distance": 0.40,
+      "min_distance": 0.10,
+      "p05_distance": 0.15,
+      "p95_distance": 0.80,
+      "exact_match_count": 0,
+      "exact_match_rate": 0.0,
+      "near_duplicate_threshold": 0.05,
+      "near_duplicate_count": 0,
+      "near_duplicate_rate": 0.0
+    },
+    "limitations": [
+      "Statistical utility compares aggregate column distributions (numeric mean/std and categorical total variation) and does not establish semantic equivalence or downstream performance."
+    ]
+  },
+  "metadata": { "...": "same shape as the job object" },
+  "completed_at": "2026-12-17T10:15:04Z"
+}
+```
+
+The full field list and shapes are documented in
+[database-design.md §4.7](database-design.md#47-evaluation_evaluationjobconfiguration-metrics-and-metadata)
+and the OpenAPI schema. TSTR regression metrics contain `mae`, `rmse` and
+nullable `r2`; categorical statistical columns contain `total_variation_distance`,
+`category_coverage` and `similarity`; TSTR/MIA/DCR may instead be `unavailable`
+or `not_configured` with safe status/reason and null metrics. Category labels
+and row values are never returned. These metrics are empirical baselines and do
+not constitute an anonymity or differential-privacy certificate; see
+[sprint-2-stage-d.md](sprint-2-stage-d.md).
+
+## 8. Meta endpoints
+
+### 8.1 API root
 
 `GET /api/v1/` — public.
 
@@ -626,11 +880,12 @@ limitations.
     "login": "http://127.0.0.1:8000/api/v1/accounts/login/",
     "me": "http://127.0.0.1:8000/api/v1/accounts/me/"
   },
-  "datasets": "http://127.0.0.1:8000/api/v1/datasets/"
+  "datasets": "http://127.0.0.1:8000/api/v1/datasets/",
+  "evaluations": "http://127.0.0.1:8000/api/v1/evaluations/"
 }
 ```
 
-### 7.2 Health check
+### 8.2 Health check
 
 `GET /api/v1/health/` — public.
 
@@ -646,7 +901,7 @@ Database failure **503**:
 {"status": "unavailable", "database": "unavailable"}
 ```
 
-### 7.3 OpenAPI and Swagger
+### 8.3 OpenAPI and Swagger
 
 - `GET /api/schema/` — OpenAPI 3 YAML. Use `?format=json` for JSON.
 - `GET /api/docs/` — Swagger UI (loads assets from a CDN).
@@ -657,7 +912,7 @@ Generate and validate the schema without running a server:
 python manage.py spectacular --validate --file "$env:TEMP\asde-openapi.yaml"
 ```
 
-## 8. End-to-end example
+## 9. End-to-end example
 
 ```powershell
 $base = "http://127.0.0.1:8000"
@@ -702,6 +957,17 @@ $synthetic = Invoke-RestMethod -Method Post "$base/api/v1/datasets/$($dataset.id
 Invoke-WebRequest "$base/api/v1/synthetic/$($synthetic.id)/download/" `
   -Headers $headers `
   -OutFile ".\synthetic-adult.csv"
+
+# 8. Create a privacy/utility evaluation and fetch its results
+$evaluation = Invoke-RestMethod -Method Post "$base/api/v1/synthetic/$($synthetic.id)/evaluations/" `
+  -Headers $headers `
+  -ContentType "application/json" `
+  -Body (@{
+    target_column = "income"
+    task_type = "classification"
+    random_seed = 123456
+  } | ConvertTo-Json)
+Invoke-RestMethod "$base/api/v1/evaluations/$($evaluation.id)/results/" -Headers $headers
 ```
 
 ### Session-authenticated browser example
@@ -714,7 +980,7 @@ Session clients must first obtain a CSRF cookie and send the token:
 
 Token authentication is simpler for scripts and does not need CSRF.
 
-## 9. Limits and permissions summary
+## 10. Limits and permissions summary
 
 | Limit | Default |
 |---|---|
@@ -733,6 +999,14 @@ Token authentication is simpler for scripts and does not need CSRF.
 | Synthesis timeout | 600 seconds (synchronous) |
 | CTGAN epochs / batch size | default 100 / 500; max 300 / 1,000; multiple of 10 |
 | CTGAN minimum source records | 2 |
+| Evaluation input copy per dataset | 25 MB (hard worker cap 100 MB) |
+| Evaluation rows read per dataset | 50,000 (hard worker cap 1,000,000; truncated with warnings) |
+| Evaluation columns | `ASDE_MAX_DATASET_COLUMNS` (default 200; hard worker cap 1,000) |
+| Evaluation TSTR sample per dataset | 10,000 rows (hard cap 1,000,000 and subject to limits) |
+| Evaluation MIA sample per dataset | 5,000 rows |
+| Evaluation DCR sample per dataset | 1,000 rows |
+| Evaluation DCR near-duplicate threshold | 0.05 scaled Euclidean distance |
+| Evaluation timeout | 300 seconds (synchronous) |
 | List page size | 20 (max 100) |
 
 | Resource | Permission |
@@ -743,4 +1017,5 @@ Token authentication is simpler for scripts and does not need CSRF.
 | Dataset retrieve/delete/validate | Owner or staff/admin |
 | Profiling create/read | Owner or staff/admin |
 | Synthetic list/create/retrieve/delete/download | Source/output owner or staff/admin |
+| Evaluation create/list-for-synthetic/results/status/list | Source/output/evaluation owner or staff/admin |
 | Admin site | Django staff/superuser |

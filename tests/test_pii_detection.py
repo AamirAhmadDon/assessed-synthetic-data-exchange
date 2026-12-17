@@ -725,7 +725,7 @@ def test_real_worker_pii_detection_and_aggregate_response():
     assert result["engine"]["presidio_version"] == "2.2.366"
     assert result["engine"]["spacy_model"] == "en_core_web_sm"
     assert result["engine"]["phonenumbers_version"] == "9.0.45"
-    assert response.meta["worker_version"] == "0.3.0"
+    assert response.meta["worker_version"] == "0.4.0"
     serialized = json.dumps(result, ensure_ascii=False)
     for raw_value in (
         "Alice Sharma",

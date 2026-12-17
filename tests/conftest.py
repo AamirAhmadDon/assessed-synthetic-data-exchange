@@ -48,6 +48,20 @@ def fake_pii_worker(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def fake_evaluation_worker(monkeypatch):
+    """Use the deterministic fake worker unless a test injects its own client."""
+    client = MLWorkerClient(
+        worker_python=sys.executable,
+        worker_module="tests.fake_ml_worker",
+        timeout=10,
+    )
+    monkeypatch.setattr(
+        "apps.evaluation.services.evaluation.MLWorkerClient",
+        lambda: client,
+    )
+
+
 @pytest.fixture
 def api_client():
     return APIClient()

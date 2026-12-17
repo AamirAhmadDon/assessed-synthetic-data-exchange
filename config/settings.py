@@ -86,6 +86,7 @@ INSTALLED_APPS = [
     "drf_spectacular",
     "apps.accounts",
     "apps.datasets",
+    "apps.evaluation",
     "apps.profiling",
     "apps.synthesis",
 ]
@@ -198,6 +199,10 @@ SPECTACULAR_SETTINGS = {
             "name": "synthesis",
             "description": "Synthetic tabular data generation through the isolated ML worker.",
         },
+        {
+            "name": "evaluation",
+            "description": "Privacy and utility evaluation of synthetic datasets.",
+        },
     ],
 }
 
@@ -272,6 +277,21 @@ ASDE_SYNTHESIS_CTGAN_MAX_BATCH_SIZE = env_int(
     "ASDE_SYNTHESIS_CTGAN_MAX_BATCH_SIZE", 1_000
 )
 ASDE_SYNTHESIS_MIN_CTGAN_ROWS = env_int("ASDE_SYNTHESIS_MIN_CTGAN_ROWS", 2)
+
+# Privacy and utility evaluation limits. Evaluation is synchronous and bounded;
+# larger datasets are truncated/subsampled with recorded warnings.
+ASDE_EVALUATION_TIMEOUT_SECONDS = env_int(
+    "ASDE_EVALUATION_TIMEOUT_SECONDS", 300
+)
+ASDE_EVALUATION_MAX_INPUT_BYTES = env_int(
+    "ASDE_EVALUATION_MAX_INPUT_BYTES", 25 * 1024 * 1024
+)
+ASDE_EVALUATION_MAX_ROWS = env_int("ASDE_EVALUATION_MAX_ROWS", 50_000)
+ASDE_EVALUATION_TSTR_MAX_ROWS = env_int(
+    "ASDE_EVALUATION_TSTR_MAX_ROWS", 10_000
+)
+ASDE_EVALUATION_MIA_MAX_ROWS = env_int("ASDE_EVALUATION_MIA_MAX_ROWS", 5_000)
+ASDE_EVALUATION_DCR_MAX_ROWS = env_int("ASDE_EVALUATION_DCR_MAX_ROWS", 1_000)
 
 # Isolated Python 3.12 ML/NLP worker environment. SDV and Presidio cannot be
 # installed into the Python 3.15 core `.venv`; see requirements-ml.txt.

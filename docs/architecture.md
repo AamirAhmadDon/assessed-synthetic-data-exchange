@@ -1,4 +1,4 @@
-# ASDE Architecture (Sprint 1 + Sprint 2 Stages A–C)
+# ASDE Architecture (Sprint 1 + Sprint 2 Stages A–D)
 
 ## 1. Scope
 
@@ -15,10 +15,15 @@ Sprint 2 Stage A adds an isolated Python 3.12 ML/NLP worker environment and a
 tested JSON subprocess protocol. Stage B adds SDV-based synthetic tabular
 generation through that worker and a separate generated-dataset API. Stage C
 adds worker-based Presidio PII detection, including reviewed Nepal phone and
-context-gated PAN recognizers, with bounded sampling and safe fallback.
+context-gated PAN recognizers, with bounded sampling and safe fallback. Stage D
+adds privacy and utility evaluation: bounded statistical utility, TSTR,
+membership-inference distinguishability baseline and distance-to-closest-record
+metrics persisted as evaluation jobs and served through authenticated APIs.
 
-Stage C does **not** add privacy/utility evaluation. Synthetic-data privacy
-evaluation and dataset exchange remain outside the implemented scope.
+Stage D evaluation is empirical and bounded. It does **not** provide formal
+differential privacy, an adaptive membership-inference attack framework, or an
+anonymity certificate. Dataset exchange workflows remain outside the implemented
+scope.
 
 ## 2. High-level architecture
 
@@ -32,28 +37,32 @@ flowchart LR
         DatasetAPI[Datasets API<br/>list / upload / retrieve / delete / validate]
         ProfileAPI[Profiling API<br/>POST / GET]
         SynthesisAPI[Synthesis API<br/>generate / list / download / delete]
+        EvaluationAPI[Evaluation API<br/>create / list / status / results]
         Ingest[Ingestion service]
         Validator[CSV validator]
         Engine[Profiling engine]
         Sensitive[Sensitive-data layer]
         Generation[Generation service]
+        Evaluation[Evaluation service]
         Access[Ownership access helpers]
         ORM[Django ORM]
     end
 
-    DB[(PostgreSQL<br/>metadata, reports, users, generated metadata)]
+    DB[(PostgreSQL<br/>metadata, reports, users, generated + evaluation metadata)]
     Files[(Private file storage<br/>original + generated CSV bytes)]
-    MLWorker[[Isolated ML/NLP worker<br/>Python 3.12 .venv-ml<br/>SDV / Presidio / spaCy / phonenumbers]]
+    MLWorker[[Isolated ML/NLP worker<br/>Python 3.12 .venv-ml<br/>SDV / Presidio / spaCy / phonenumbers / scikit-learn]]
 
     Client -->|JSON| Auth
     Client -->|JSON| DatasetAPI
     Client -->|JSON| ProfileAPI
     Client -->|JSON| SynthesisAPI
+    Client -->|JSON| EvaluationAPI
     Docs -->|OpenAPI| Client
 
     DatasetAPI --> Access
     ProfileAPI --> Access
     SynthesisAPI --> Access
+    EvaluationAPI --> Access
     DatasetAPI --> Ingest
     Ingest --> Validator
     Ingest --> Files
@@ -67,6 +76,10 @@ flowchart LR
     Generation --> MLWorker
     Generation --> Files
     Generation --> ORM
+    EvaluationAPI --> Evaluation
+    Evaluation -->|evaluate command| MLWorker
+    Evaluation --> Files
+    Evaluation --> ORM
     Auth --> ORM
     ORM --> DB
 ```
@@ -77,8 +90,10 @@ Key boundaries:
 - **Django file storage stores the original uploaded bytes unchanged.**
 - **Generated synthetic CSVs are separate artifacts, stored privately with
   provenance to their source dataset.**
-- Views are thin; validation, profiling and generation live in reusable service
-  modules.
+- **Evaluation jobs store aggregate metrics and safe metadata only, with
+  provenance to both source and synthetic datasets.**
+- Views are thin; validation, profiling, generation and evaluation live in
+  reusable service modules.
 - The profiling engine knows nothing about HTTP serializers.
 - Sensitive-data analysis is isolated from statistical profiling and, when
   fallback is enabled (the default), degrades gracefully when the PII worker or
@@ -91,6 +106,10 @@ Key boundaries:
   raw values or spans.
 - Worker generation receives a private temporary copy of the source, never the
   stored source path, and returns aggregate metadata rather than data values.
+- Worker evaluation receives private temporary copies of both source and
+  synthetic CSVs, schema and bounded configuration only, and returns aggregate
+  metrics, controlled warnings and engine versions only. No raw rows, category
+  labels or free-text errors cross the worker boundary.
 
 ## 3. Application responsibilities
 
@@ -143,6 +162,21 @@ modifying the credential model.
 - `signals.py`: generated-file deletion after row deletion commits.
 - API views: generate, list, retrieve, download and delete.
 
+### `apps.evaluation`
+
+- `EvaluationJob`: persisted evaluation job with owner, source/synthetic
+  provenance, lifecycle status, effective configuration, aggregate metrics,
+  safe metadata, failure code/message and timestamps.
+- `access.py` and `permissions.py`: visibility derived from the source dataset
+  owner, with explicit administrator review access and cross-user 404 hiding.
+- `services/evaluation.py`: request validation, private input copies, checksum
+  verification before/after the worker run, worker invocation, strict
+  result/metric validation, whitelisted persistence and cleanup.
+- `exceptions.py`: stable safe error codes and status mapping (400/409/500/
+  503/504, plus 409 `evaluation_not_completed` on the results endpoint).
+- API views/serializers: create/list evaluations for a synthetic dataset,
+  list current user's jobs, retrieve status/metadata and retrieve results.
+
 ### `apps.ml_worker`
 
 This is a non-Django Python package (no models, migrations or INSTALLED_APPS
@@ -154,8 +188,9 @@ entry). It contains:
 - `exceptions.py`: safe structured errors for unavailable workers, timeouts,
   process failures, protocol violations and worker command errors.
 
-The client is intentionally generic. `apps.synthesis` calls it with `generate`
-and the sensitive-data layer calls it with `pii`.
+The client is intentionally generic. `apps.synthesis` calls it with `generate`,
+the sensitive-data layer calls it with `pii`, and `apps.evaluation` calls it
+with `evaluate`.
 
 ### `workers.ml`
 
@@ -164,6 +199,9 @@ Standalone worker code executed by `.venv-ml\Scripts\python.exe -m workers.ml`:
 - `__main__.py`: file protocol, dispatch and structured error envelopes;
 - `capabilities.py`: installed package/model version reporting without importing
   heavy dependencies;
+- `evaluation.py`: lazy statistical utility, TSTR, membership-inference
+  distinguishability baseline and DCR implementation, strict payload/result
+  validation and aggregate-only metrics;
 - `generation.py`: lazy SDV/CTGAN generation, seeding, metadata extraction and
   output verification;
 - `pii.py`: lazy Presidio/spaCy/phonenumbers PII analysis, reviewed Nepal phone
@@ -172,7 +210,8 @@ Standalone worker code executed by `.venv-ml\Scripts\python.exe -m workers.ml`:
 - `protocol.py`: request/response envelope types.
 
 The worker imports only the standard library eagerly. SDV, CTGAN, Presidio,
-spaCy and phonenumbers imports are lazy and command-specific.
+spaCy, phonenumbers, pandas/NumPy/scikit-learn imports are lazy and
+command-specific.
 
 ### `config`
 
@@ -185,6 +224,8 @@ spaCy and phonenumbers imports are lazy and command-specific.
   configurable regex fallback.
 - Synthetic generation timeout, row/training-row caps, input/output byte limits
   and CTGAN epoch/batch bounds.
+- Evaluation timeout, input-byte/row caps, TSTR/MIA/DCR sample caps and OpenAPI
+  evaluation tag.
 
 ## 4. Data ingestion workflow
 
@@ -415,6 +456,20 @@ snapshots; `GET .../profile/` returns the newest report. Dataset deletion cascad
 to reports and schedules deletion of the stored file after the database
 transaction commits.
 
+Evaluation jobs have an independent state:
+
+```text
+created (request/relationship validation) -> pending | running
+running --(worker metrics validated)--> completed
+running --(conflict/worker/protocol/timeout/invalid metrics)--> failed
+```
+
+Evaluation is currently synchronous: the service validates configuration before
+creating a row, records the job as `running`, executes the bounded worker and
+persists `completed` with aggregate metrics or `failed` with a safe failure
+code/message. Request-validation errors create no row. `pending` is reserved in
+the model for a future asynchronous queue.
+
 ### Authentication and authorization
 
 - Authentication: `TokenAuthentication` for API clients and
@@ -424,8 +479,11 @@ transaction commits.
 - Default permission: authenticated.
 - Dataset visibility: owner only, except explicit administrators
   (`is_staff` or ASDE `admin` role).
+- Synthetic dataset visibility is derived from `source_dataset.owner`.
+- Evaluation job ownership is inherited from the source dataset owner and
+  stored explicitly on the job; explicit administrators can review all jobs.
 - Unauthorized cross-user access returns 404 to avoid revealing that another
-  user's dataset exists.
+  user's dataset, synthetic output or evaluation exists.
 - Uploaded files are never exposed through `MEDIA_URL`; there is no unauthenticated
   file-serving route.
 
@@ -439,6 +497,12 @@ transaction commits.
   logged server-side and never returned.
 - Synthesis failures use stable `code`/`message` bodies with 400/409/500/503/504
   status mapping; worker details and source values are never returned.
+- Evaluation failures use the same safe `code`/`message` contract:
+  `evaluation_invalid_request` (400), `evaluation_conflict` (409),
+  `evaluation_failed` (500), `evaluation_worker_unavailable` (503) and
+  `evaluation_timeout` (504). The results endpoint returns 409
+  `evaluation_not_completed` until a job completes. Worker details, internal
+  paths and source values are never returned.
 - Serializer field errors follow standard DRF structure for malformed requests.
 
 ## 7. Configuration and operational decisions
@@ -456,20 +520,24 @@ transaction commits.
 | Bounded Pandas load | File/row/column/cell limits prevent unbounded memory use. |
 | No CORS yet | No browser frontend in Sprint 1; avoids permissive defaults. |
 | Presidio optional | Optional NLP dependencies must not break ingestion. |
+| Bounded synchronous evaluation | Gives immediate deterministic metrics and persists failures while keeping CPU/memory/time bounded; a queue is future work. |
+| Aggregate-only evaluation results | Prevents raw source values or category labels from entering JSON persistence, logs or API responses. |
 
 ## 8. Extension points for Sprint 2+
 
-- Add a task queue (Celery/RQ) for asynchronous validation, profiling and
-  generation.
+- Add a task queue (Celery/RQ) for asynchronous validation, profiling,
+  generation and evaluation.
 - Add a source-dataset download endpoint with authorization and audit logging.
 - Add explicit dataset versioning or immutable file replacement.
 - Add generated-dataset re-profiling/preview workflows and job status.
-- Add privacy/utility evaluation services and report models (Stage D).
+- Extend evaluation with additional privacy attacks (shadow-model MIA,
+  attribute inference), configurable distance encodings and richer TSTR model
+  families while preserving bounded execution.
 - Add column-level manual sensitivity overrides with provenance.
 - Add token expiry/rotation or an OAuth/JWT strategy if the frontend requires it.
-- Add CORS with an explicit origin allow-list once a frontend exists.
-- Add observability metrics around upload, validation, profiling and generation
-  durations.
+- Add CORS with an explicit origin-list once a frontend exists.
+- Add observability metrics around upload, validation, profiling, generation and
+  evaluation durations.
 
 ## 9. Sprint 2 Stage A — isolated ML/NLP worker foundation
 
@@ -526,7 +594,8 @@ Properties:
 
 At Stage A completion the worker exposed only `capabilities`, which reports
 installed package and spaCy-model versions without importing heavy libraries.
-Stage B added `generate` and Stage C added `pii` (worker version `0.3.0`).
+Stage B added `generate`, Stage C added `pii` (worker version `0.3.0`) and
+Stage D added `evaluate` (worker version `0.4.0`).
 
 ### spaCy model selection
 
@@ -645,9 +714,10 @@ whether the row exists and deletes uncommitted candidate files idempotently.
 Stage B records many-to-one provenance and makes reproducibility best-effort via
 recorded seeds, but it is **not** a privacy guarantee. High-cardinality text and
 identifier-like columns can be reproduced; CTGAN can generate implausible
-values; and all-null/constant columns are preserved with warnings. Stage D will
-measure empirical privacy and utility. Nepal-specific PII detection is provided
-by Stage C (section 11) and is not solved by synthetic generation alone.
+values; and all-null/constant columns are preserved with warnings. Stage D
+(section 12) measures empirical privacy and utility. Nepal-specific PII
+detection is provided by Stage C (section 11) and is not solved by synthetic
+generation alone.
 
 ### Stage B verification (historical)
 
@@ -689,7 +759,9 @@ sequenceDiagram
 
 ### Worker contract
 
-- Worker version `0.3.0`; commands are `capabilities`, `generate` and `pii`.
+- At Stage C the worker version was `0.3.0` with commands `capabilities`,
+  `generate` and `pii`; Stage D adds `evaluate` and bumps the worker to `0.4.0`
+  (section 12).
 - Request payload: `columns` (`column_index`, normalized `context`, sampled
   `values`), `entities`, `max_values`, `max_columns`, `max_text_length`,
   `spacy_model`, `language` (`"en"` only). Validation rejects oversized,
@@ -740,3 +812,149 @@ sets `profile_status="failed"` without storing raw source text in the error.
   pinned version); the core `.venv` is unchanged.
 - Detailed test results, limitations and design decisions are in
   [sprint-2-stage-c.md](sprint-2-stage-c.md).
+
+## 12. Sprint 2 Stage D — privacy and utility evaluation
+
+### Component flow
+
+```mermaid
+sequenceDiagram
+    participant API as Evaluation API
+    participant S as Evaluation service
+    participant FS as Private temp workspace
+    participant C as MLWorkerClient
+    participant W as workers.ml evaluate
+    participant DB as PostgreSQL
+
+    API->>S: create_evaluation_job(synthetic, target, task, seed)
+    S->>S: Validate source schema + config before creating job
+    S->>DB: Insert EvaluationJob (running)
+    S->>FS: Copy source + synthetic CSVs (size-limited)
+    S->>S: SHA-256 copies; compare stored checksums
+    S->>C: run("evaluate", paths + schema + config + limits, timeout=300s)
+    C->>W: request.json
+    W->>W: Validate payload, read bounded CSVs, compute metrics
+    W-->>C: response.json (aggregate metrics, engine, warnings only)
+    C-->>S: Validated worker response
+    S->>S: Re-hash both private copies
+    S->>S: Strictly whitelist/validate metrics, engine, warnings
+    S->>DB: Persist completed metrics/metadata OR safe failure metadata
+    S->>S: Delete temp workspace on every outcome
+    API-->>API: Serialize safe aggregate data only
+```
+
+### Storage and ownership
+
+`EvaluationJob` stores source and synthetic provenance, the source owner as job
+owner, status (`pending`, `running`, `completed`, `failed`), effective
+configuration and limits, aggregate metrics, safe metadata (worker/engine
+versions, warnings, private-copy checksums/sizes), failure code/message,
+lifecycle timestamps and duration. Temporary evaluation input copies are never
+stored in Django file storage; they live in a per-run private temporary
+directory and are removed on success, failure, timeout or invalid output.
+
+Access is scoped to `owner = request.user`; explicit administrators see all jobs.
+Creating an evaluation also requires access to the synthetic dataset and its
+source. Cross-user requests return 404.
+
+### Configuration validation
+
+All request fields are optional:
+
+- `target_column`: must exist in the source schema.
+- `task_type`: `classification` (default when a target is supplied) or
+  `regression`; regression requires an `integer`/`float` source-schema target;
+  `task_type` without `target_column` is rejected.
+- `random_seed`: `0..2^32-1`; a cryptographically generated seed is recorded
+  when omitted.
+
+Request-validation errors and source-status/relationship conflicts discovered
+before execution do not create a job row. Once a row exists, runtime conflicts,
+worker errors/timeouts and invalid metrics transition it to `failed` with a
+safe `failure_code`/`failure_message`.
+
+### Worker contract and result validation
+
+The worker command `evaluate` (worker version `0.4.0`, protocol version 1)
+accepts only `source_path`, `synthetic_path`, `columns`, `schema`,
+`configuration` and `limits`. Paths are server-controlled private temporary
+files; the payload contains no dataset rows or values. The worker enforces hard
+caps on input bytes (100 MB), rows (1,000,000), columns (1,000), column-name
+length and config/limit keys; rejects identical or missing paths, unreadable or
+empty CSVs, header/schema mismatches, duplicate/unsupported columns and invalid
+targets.
+
+The core strictly validates the worker result before persisting: column order
+and types, row-count/truncation invariants, statistical metric ranges, TSTR
+status/metrics/sample caps, MIA method/status/sample caps, DCR method/direction/
+ordering/counts/threshold, safe engine version strings and allow-listed warning
+codes. Unknown or leaky fields returned by the worker are ignored and never
+persisted or logged. Both private copies are re-hashed after the worker returns
+to detect modification.
+
+### Metrics and honest limitations
+
+- **Statistical utility**: per-column numeric mean/std differences with a
+  heuristic similarity `1 / (1 + relative_error)`, and categorical total
+  variation distance plus shared-category coverage; each column similarity is
+  multiplied by `(1 - missing_rate_difference)` and averaged. This compares
+  aggregate marginals only; it does not capture correlations, joint
+  distributions, semantic validity or downstream usefulness.
+- **TSTR**: a simple baseline (median/one-hot preprocessing; logistic
+  regression for classification, ridge regression for regression) is trained on
+  synthetic rows and evaluated on a seeded held-out source split. Classification
+  reports accuracy, balanced accuracy, macro-F1 and class count; regression
+  reports MAE, RMSE and nullable R². It uses one target, one split and one model
+  family; results are dataset- and seed-dependent.
+- **MIA baseline**: a seeded 75/25 logistic-regression attacker tries to
+  distinguish source rows (label 1) from synthetic rows (label 0) in the same
+  encoded feature space, reporting ROC-AUC, accuracy and balanced accuracy.
+  This is a distributional distinguishability baseline, **not** a true
+  membership-inference attack against generator training membership, and it
+  does not model adaptive attackers, shadow models or differential privacy.
+  Low distinguishability can mean good privacy or simple distributional
+  similarity; if synthetic rows copy source rows, DCR is needed to expose the
+  copying risk.
+- **DCR**: sampled synthetic rows are encoded (numeric median imputation +
+  indicator, scaling; categorical one-hot capped at 20 categories) and compared
+  with sampled source rows using Euclidean distance; p05/median/p95/min/mean
+  and exact/near-duplicate counts (threshold 0.05) are reported. Distances depend
+  on encoding, caps, missing-value handling and dataset scale; they are not a
+  non-membership, non-reidentification or anonymity proof.
+- **Bounded execution**: row truncation and sample caps are reported as
+  warnings (`source_rows_truncated`, `synthetic_rows_truncated`,
+  `tstr_rows_capped`, `mia_rows_capped`, `dcr_rows_capped`). Insufficient
+  rows/classes or unusable encodings yield `unavailable` statuses with safe
+  reasons rather than fabricated numbers.
+
+### Limits and failure handling
+
+| Setting | Default |
+|---|---:|
+| `ASDE_EVALUATION_TIMEOUT_SECONDS` | 300 seconds |
+| `ASDE_EVALUATION_MAX_INPUT_BYTES` | 25 MB per dataset (hard worker cap 100 MB) |
+| `ASDE_EVALUATION_MAX_ROWS` | 50,000 rows per dataset (hard worker cap 1,000,000) |
+| `ASDE_EVALUATION_TSTR_MAX_ROWS` | 10,000 rows per dataset |
+| `ASDE_EVALUATION_MIA_MAX_ROWS` | 5,000 rows per dataset |
+| `ASDE_EVALUATION_DCR_MAX_ROWS` | 1,000 rows per dataset |
+| `ASDE_MAX_DATASET_COLUMNS` | 200 (hard worker cap 1,000) |
+
+Errors map to safe API responses: invalid request/config → 400; source not
+validated, missing/empty/oversized input or checksum mismatch → 409; results
+requested before completion → 409 `evaluation_not_completed`; worker unavailable
+→ 503; timeout → 504; worker crash/protocol/invalid metrics → 500. Internal
+paths, worker stderr, exception messages and source values are never copied
+into API responses or logs.
+
+### Verification
+
+- Stage D adds `tests/test_evaluation.py` covering deterministic statistical
+  metrics, numeric/categorical handling and missing values, TSTR classification/
+  regression and invalid targets, MIA and DCR, empty/malformed datasets, worker
+  request/response validation, failures/timeouts/tamper detection/leak rejection,
+  persistence, auth/ownership/admin isolation, sensitive-data prevention, and
+  real `.venv-ml` smoke tests.
+- Existing suites use a deterministic autouse fake evaluation worker; the real
+  worker smoke tests skip when `.venv-ml` is absent.
+- Detailed API examples, tests and limitations are in
+  [sprint-2-stage-d.md](sprint-2-stage-d.md).

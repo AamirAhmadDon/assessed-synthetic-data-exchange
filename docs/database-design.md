@@ -1,11 +1,13 @@
-# ASDE Database Design (Sprint 1 + Sprint 2 Stages A–C)
+# ASDE Database Design (Sprint 1 + Sprint 2 Stages A–D)
 
 ## 1. Overview
 
 Sprint 1 uses **PostgreSQL** as the system of record for accounts, dataset
-metadata and profiling reports. Uploaded CSV bytes are deliberately **not**
-stored in the database; they live in private Django file storage and are
-referenced by a relative path.
+metadata and profiling reports. Stage B adds generated-dataset provenance
+metadata and Stage D adds persisted evaluation jobs with aggregate metrics.
+Uploaded CSV bytes and temporary evaluation input copies are deliberately
+**not** stored in the database; uploaded/generated CSVs live in private Django
+file storage and are referenced by a relative path.
 
 Design goals:
 
@@ -24,6 +26,9 @@ erDiagram
     AUTH_USER ||--o{ DATASETS_DATASET : "owns"
     DATASETS_DATASET ||--o{ PROFILING_PROFILINGREPORT : "has reports"
     DATASETS_DATASET ||--o{ SYNTHESIS_SYNTHETICDATASET : "has generated outputs"
+    AUTH_USER ||--o{ EVALUATION_EVALUATIONJOB : "owns"
+    DATASETS_DATASET ||--o{ EVALUATION_EVALUATIONJOB : "source"
+    SYNTHESIS_SYNTHETICDATASET ||--o{ EVALUATION_EVALUATIONJOB : "evaluated in"
 
     AUTH_USER {
         int id PK
@@ -94,6 +99,24 @@ erDiagram
         varchar checksum_sha256
         int duration_ms
         timestamp created_at
+    }
+
+    EVALUATION_EVALUATIONJOB {
+        uuid id PK
+        int owner_id FK
+        uuid source_dataset_id FK
+        uuid synthetic_dataset_id FK
+        varchar status
+        jsonb configuration
+        jsonb metrics
+        jsonb metadata
+        varchar failure_code
+        text failure_message
+        timestamp started_at
+        timestamp completed_at
+        int duration_ms
+        timestamp created_at
+        timestamp updated_at
     }
 ```
 
@@ -245,6 +268,45 @@ Indexes:
 ForeignKey indexes (`source_dataset_id`) are created by Django in addition to
 the composite index. Deleting a source dataset cascades to its generated rows;
 a `post_delete` signal removes each generated file after the transaction commits.
+
+### 3.6 `evaluation_evaluationjob`
+
+Persisted privacy/utility evaluation job with provenance to one source dataset
+and one synthetic dataset. Aggregate metrics only are stored; temporary worker
+input copies are stored outside the database and removed after each run.
+
+| Column | Type | Constraints / notes |
+|---|---|---|
+| `id` | uuid PK | `uuid4`, non-sequential public identifier. |
+| `owner_id` | int | `NOT NULL`, FK → `auth_user(id)` `ON DELETE CASCADE`, related name `evaluation_jobs`. Copied from the source dataset owner at creation. |
+| `source_dataset_id` | uuid | `NOT NULL`, FK → `datasets_dataset(id)` `ON DELETE CASCADE`, related name `evaluation_jobs`. |
+| `synthetic_dataset_id` | uuid | `NOT NULL`, FK → `synthesis_syntheticdataset(id)` `ON DELETE CASCADE`, related name `evaluation_jobs`. |
+| `status` | varchar(20) | Indexed. Choices `pending`, `running`, `completed`, `failed`; default `pending`. |
+| `configuration` | jsonb | Effective target/task/seed and bounded limits (see §4.7). |
+| `metrics` | jsonb | Validated aggregate metrics and static limitations for completed jobs; empty otherwise (see §4.7). |
+| `metadata` | jsonb | Safe worker/engine versions, warnings and private input checksums/sizes (see §4.7). |
+| `failure_code` | varchar(100) | Stable safe error code for failed jobs; empty on success. |
+| `failure_message` | text | Safe error message for failed jobs; empty on success. Never contains worker internals or dataset values. |
+| `started_at` | timestamptz | Set when the job is recorded as `running`. |
+| `completed_at` | timestamptz | Set when the job reaches `completed` or `failed`. |
+| `duration_ms` | integer | Non-negative service duration in milliseconds. |
+| `created_at` | timestamptz | Indexed; default ordering is newest first. |
+| `updated_at` | timestamptz | Updated when status/metrics/metadata are persisted. |
+
+Indexes and constraints:
+
+| Name | Columns / definition | Purpose |
+|---|---|---|
+| `evaluation_evaluationjob_pkey` | `id` | Primary key. |
+| `eval_owner_created_idx` | `owner_id`, `created_at DESC` | User evaluation list. |
+| `eval_synthetic_created_idx` | `synthetic_dataset_id`, `created_at DESC` | Evaluations for one synthetic dataset. |
+| `eval_source_created_idx` | `source_dataset_id`, `created_at DESC` | Evaluations for one source dataset. |
+| `evaluation_duration_non_negative` | `CHECK (duration_ms >= 0)` | Non-negative duration. |
+
+ForeignKey indexes are also created by Django. Deleting a source dataset,
+synthetic dataset or user cascades to evaluation rows. No source or synthetic
+rows, category labels, raw values, worker stderr or internal paths are stored in
+`evaluation_evaluationjob`.
 
 ## 4. JSON document shapes
 
@@ -500,7 +562,7 @@ service-side integrity fields:
     "python_version": "3.12.10"
   },
   "worker": {
-    "version": "0.3.0",
+    "version": "0.4.0",
     "protocol_version": 1,
     "duration_ms": 18342
   },
@@ -516,6 +578,176 @@ No source data values, full SDV metadata, category lists, filesystem paths or
 generated rows are stored in either document. Warning strings come from a
 controlled set such as `training_rows_capped`, `all_null_column:<name>`,
 `constant_column:<name>` and `high_cardinality_text:<name>`.
+
+### 4.7 `evaluation_evaluationjob.configuration`, `metrics` and `metadata`
+
+`configuration` stores the validated request plus effective seed and bounded
+limits. `task_type` defaults to `classification` when a target is supplied and
+is `null` when no target is configured:
+
+```json
+{
+  "target_column": "income",
+  "task_type": "classification",
+  "random_seed": 123456,
+  "limits": {
+    "max_input_bytes": 26214400,
+    "max_rows": 50000,
+    "max_columns": 200,
+    "tstr_max_rows": 10000,
+    "mia_max_rows": 5000,
+    "dcr_max_rows": 1000,
+    "dcr_near_duplicate_threshold": 0.05
+  }
+}
+```
+
+`metrics` is populated only for `completed` jobs. It contains whitelisted
+aggregate values and a static `limitations` array; category labels and row
+values are never included:
+
+```json
+{
+  "summary": {
+    "columns": ["age", "city", "income"],
+    "column_count": 3,
+    "source_rows_read": 500,
+    "source_rows_used": 500,
+    "source_rows_truncated": false,
+    "synthetic_rows_read": 500,
+    "synthetic_rows_used": 500,
+    "synthetic_rows_truncated": false,
+    "target_column": "income",
+    "task_type": "classification"
+  },
+  "statistical_utility": {
+    "score": 0.91,
+    "mean_missing_rate_difference": 0.0,
+    "columns": [
+      {
+        "column": "age",
+        "column_type": "numeric",
+        "missing_rate_source": 0.0,
+        "missing_rate_synthetic": 0.0,
+        "missing_rate_difference": 0.0,
+        "similarity": 0.95,
+        "numeric": {
+          "source_mean": 38.2,
+          "synthetic_mean": 38.4,
+          "mean_difference": 0.2,
+          "source_std": 12.1,
+          "synthetic_std": 12.3,
+          "std_difference": 0.2,
+          "similarity": 0.95
+        },
+        "categorical": null
+      },
+      {
+        "column": "city",
+        "column_type": "categorical",
+        "missing_rate_source": 0.0,
+        "missing_rate_synthetic": 0.0,
+        "missing_rate_difference": 0.0,
+        "similarity": 0.90,
+        "numeric": null,
+        "categorical": {
+          "total_variation_distance": 0.10,
+          "category_coverage": 1.0,
+          "similarity": 0.90
+        }
+      }
+    ]
+  },
+  "tstr": {
+    "status": "completed",
+    "reason": null,
+    "target_column": "income",
+    "task_type": "classification",
+    "train_rows": 500,
+    "test_rows": 125,
+    "metrics": {
+      "accuracy": 0.80,
+      "balanced_accuracy": 0.75,
+      "macro_f1": 0.74,
+      "class_count": 2
+    }
+  },
+  "mia": {
+    "status": "completed",
+    "reason": null,
+    "method": "distinguishability_logistic_regression",
+    "attack_auc": 0.55,
+    "attack_accuracy": 0.52,
+    "balanced_accuracy": 0.51,
+    "member_rows": 500,
+    "non_member_rows": 500,
+    "train_rows": 750,
+    "test_rows": 250
+  },
+  "dcr": {
+    "status": "completed",
+    "reason": null,
+    "method": "euclidean_scaled",
+    "direction": "synthetic_to_source",
+    "source_reference_rows": 500,
+    "synthetic_query_rows": 500,
+    "mean_distance": 0.42,
+    "median_distance": 0.40,
+    "min_distance": 0.10,
+    "p05_distance": 0.15,
+    "p95_distance": 0.80,
+    "exact_match_count": 0,
+    "exact_match_rate": 0.0,
+    "near_duplicate_threshold": 0.05,
+    "near_duplicate_count": 0,
+    "near_duplicate_rate": 0.0
+  },
+  "limitations": [
+    "Statistical utility compares aggregate column distributions ..."
+  ]
+}
+```
+
+TSTR regression metrics contain `mae`, `rmse` and nullable `r2`. When no
+target is configured, `tstr.status` is `not_configured` with zero rows and null
+metrics. Insufficient rows/classes or an unusable encoding yield `unavailable`
+with a controlled `reason` (for example `insufficient_rows`,
+`insufficient_target_classes`, `synthetic_insufficient_target_classes`,
+`no_feature_columns`); MIA and DCR follow the same `status`/`reason` pattern.
+Unavailable numeric metric fields are `null`.
+
+`metadata` is populated for completed jobs with safe worker/engine versions,
+controlled warnings and private-copy checksums/sizes:
+
+```json
+{
+  "worker": {"version": "0.4.0", "protocol_version": 1, "duration_ms": 4210},
+  "engine": {
+    "sklearn_version": "1.10.0",
+    "pandas_version": "2.3.3",
+    "numpy_version": "2.4.6",
+    "python_version": "3.12.10"
+  },
+  "warnings": ["mia_rows_capped"],
+  "source": {
+    "checksum_sha256": "<sha256>",
+    "checksum_configured": true,
+    "checksum_verified": true,
+    "size_bytes": 3974305
+  },
+  "synthetic": {
+    "checksum_sha256": "<sha256>",
+    "checksum_configured": true,
+    "checksum_verified": true,
+    "size_bytes": 18234
+  }
+}
+```
+
+Allowed warnings are `source_rows_truncated`, `synthetic_rows_truncated`,
+`tstr_rows_capped`, `mia_rows_capped` and `dcr_rows_capped`. Stages A–D do not
+store evaluation input copies in file storage; the service uses a private
+temporary directory per run and deletes it on every outcome.
 
 ## 5. Lifecycle and state transitions
 
@@ -545,31 +777,54 @@ Profiling status is independent of validation status, but profiling requires a
 `validated` dataset. A profiling failure does not delete a valid dataset or
 report; it records `profile_error` and allows retry.
 
-### 5.3 Deletion
+### 5.3 Evaluation job status
 
-`Dataset.delete()` cascades to all `ProfilingReport` and `SyntheticDataset`
-rows. The source file and generated files are removed after the surrounding
-transaction commits, so a rolled-back deletion does not destroy files. If
-database persistence of a new synthetic row fails after its file is written, the
-service idempotently removes the uncommitted candidate file. Deleting a user
-cascades to their datasets, reports, generated rows and API tokens.
+```text
+(pending -- reserved for future async queue)
+request validation succeeds -> running
+running --(worker metrics validated and persisted)--> completed
+running --(conflict/worker/protocol/timeout/invalid metrics)--> failed
+```
 
-### 5.4 Retention
+Evaluation is synchronous in Stage D. Request-configuration validation errors
+occur before a row is created. Once a job row exists, conflicts (unvalidated
+source, unreadable/empty/oversized input or checksum mismatch), worker
+unavailable/timeout/failure and invalid worker output transition it to `failed`
+with a safe `failure_code`/`failure_message`. Failed jobs remain visible in the
+API but `GET .../results/` returns 409 `evaluation_not_completed`.
 
-- Dataset rows and reports persist until the owner or an administrator deletes
-  the dataset.
+### 5.4 Deletion
+
+`Dataset.delete()` cascades to all `ProfilingReport`, `SyntheticDataset` and
+`EvaluationJob` rows (as source). Deleting a `SyntheticDataset` cascades to its
+`EvaluationJob` rows. The source file and generated files are removed after the
+surrounding transaction commits, so a rolled-back deletion does not destroy
+files. If database persistence of a new synthetic row fails after its file is
+written, the service idempotently removes the uncommitted candidate file.
+Deleting a user cascades to their datasets, reports, generated rows, evaluation
+jobs and API tokens.
+
+### 5.5 Retention
+
+- Dataset rows, reports, synthetic datasets and evaluation jobs persist until
+  the owner or an administrator deletes the relevant dataset or user.
 - Refusing a structurally invalid upload deletes both its row and its stored
   file; invalid files are not retained.
 - Reports are immutable snapshots; re-profiling appends rather than overwrites.
+- Evaluation jobs are append-only; each evaluation request creates a new row.
+  Temporary evaluation input copies are deleted at the end of the run.
 
 ## 6. Access-control model
 
 - Dataset list/detail/validate/profile/delete queries are scoped by
   `owner = request.user`. Synthetic dataset queries are scoped by
-  `source_dataset__owner = request.user`; generation requires the same access
-  to the source dataset.
+  `source_dataset__owner = request.user`; generation and evaluation creation
+  require the same access to the source dataset.
+- Evaluation job queries are scoped by `owner = request.user` (copied from the
+  source dataset owner at creation); creating an evaluation also requires access
+  to the synthetic dataset and its source.
 - Staff users (`is_staff`) and users with the ASDE `admin` role may access all
-  datasets through the API.
+  datasets, synthetic datasets and evaluation jobs through the API.
 - Cross-user access returns **404**, not 403, to avoid disclosing existence.
 - The object permission class documents intent, while the queryset scoping is
   the enforcing mechanism.
@@ -580,7 +835,8 @@ cascades to their datasets, reports, generated rows and API tokens.
 - Migrations: `apps/accounts/migrations/0001_initial.py`,
   `apps/datasets/migrations/0001_initial.py`,
   `apps/profiling/migrations/0001_initial.py`,
-  `apps/synthesis/migrations/0001_initial.py`, plus Django/DRF built-ins.
+  `apps/synthesis/migrations/0001_initial.py`,
+  `apps/evaluation/migrations/0001_initial.py`, plus Django/DRF built-ins.
 - Apply with `python manage.py migrate`.
 - Verify no model drift with `python manage.py makemigrations --check --dry-run`.
 - JSON columns use PostgreSQL `jsonb`, queried via Django `JSONField`.

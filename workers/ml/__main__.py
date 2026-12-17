@@ -43,8 +43,17 @@ def _analyze_pii(payload: dict[str, Any]) -> dict[str, Any]:
     return analyze_pii(payload)
 
 
+def _evaluate(payload: dict[str, Any]) -> dict[str, Any]:
+    # Import lazily so capabilities and error handling stay fast even when the
+    # scikit-learn stack is missing or broken.
+    from workers.ml.evaluation import evaluate
+
+    return evaluate(payload)
+
+
 _COMMANDS = {
     "capabilities": lambda payload: collect_capabilities(),
+    "evaluate": _evaluate,
     "generate": _generate,
     "pii": _analyze_pii,
 }

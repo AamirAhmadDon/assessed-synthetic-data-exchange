@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
                 "schema": serializers.URLField(),
                 "accounts": serializers.DictField(child=serializers.URLField()),
                 "datasets": serializers.URLField(),
+                "evaluations": serializers.URLField(),
             },
         )
     },
@@ -49,6 +50,7 @@ def api_root(request: Request) -> Response:
                 "me": reverse("accounts-me", request=request),
             },
             "datasets": reverse("dataset-list", request=request),
+            "evaluations": reverse("evaluation-list", request=request),
         }
     )
 

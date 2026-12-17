@@ -8,4 +8,4 @@ the individual commands that need them.
 from __future__ import annotations
 
 PROTOCOL_VERSION = 1
-WORKER_VERSION = "0.3.0"
+WORKER_VERSION = "0.4.0"
