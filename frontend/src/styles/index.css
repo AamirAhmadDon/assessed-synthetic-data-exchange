@@ -1,0 +1,163 @@
+@import "tailwindcss";
+
+/*
+ * ASDE Season 2 design tokens.
+ * Base palette values are centralised here; components consume them through
+ * Tailwind utilities (e.g. bg-asde-card, text-asde-ink, border-asde-border).
+ */
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  /* Base ASDE palette */
+  --color-asde-primary: #111111;
+  --color-asde-sidebar: #0a0a0a;
+  --color-asde-charcoal: #292725;
+  --color-asde-workspace: #e8e5df;
+  --color-asde-card: #f5f3ef;
+  --color-asde-copper: #a66a45;
+  --color-asde-gold: #c6a15b;
+  --color-asde-ink: #171717;
+  --color-asde-muted: #77716a;
+  --color-asde-border: #d7d1c8;
+
+  /* Accessible derivatives of the base palette */
+  --color-asde-surface: #faf9f6;
+  --color-asde-copper-strong: #965e3c;
+  --color-asde-copper-deep: #844f32;
+  --color-asde-copper-soft: #efe4dc;
+  --color-asde-muted-strong: #6b655e;
+  --color-asde-sidebar-muted: #a39c93;
+  --color-asde-sidebar-muted-strong: #c9c2b8;
+  --color-asde-border-strong: #beb6aa;
+  --color-asde-danger: #8f2d2d;
+  --color-asde-danger-strong: #7a2525;
+  --color-asde-danger-soft: #f4e5e3;
+  --color-asde-success: #3d6b4f;
+  --color-asde-success-soft: #e8efe8;
+  --color-asde-warning: #7a5b24;
+  --color-asde-warning-soft: #f3ebdd;
+}
+
+/*
+ * shadcn/ui semantic tokens mapped onto the ASDE palette so copied
+ * shadcn primitives inherit the platform identity.
+ */
+:root {
+  --radius: 0.5rem;
+
+  --background: #e8e5df;
+  --foreground: #171717;
+
+  --card: #f5f3ef;
+  --card-foreground: #171717;
+
+  --popover: #f5f3ef;
+  --popover-foreground: #171717;
+
+  --primary: #965e3c;
+  --primary-foreground: #ffffff;
+
+  --secondary: #eae6df;
+  --secondary-foreground: #292725;
+
+  --muted: #eae6df;
+  --muted-foreground: #6b655e;
+
+  --accent: #efe4dc;
+  --accent-foreground: #171717;
+
+  --destructive: #8f2d2d;
+  --destructive-foreground: #ffffff;
+
+  --border: #d7d1c8;
+  --input: #d7d1c8;
+  --ring: #a66a45;
+
+  --sidebar: #0a0a0a;
+  --sidebar-foreground: #f5f3ef;
+  --sidebar-primary: #a66a45;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #1f1d1b;
+  --sidebar-accent-foreground: #f5f3ef;
+  --sidebar-border: rgb(255 255 255 / 0.08);
+  --sidebar-ring: #c6a15b;
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
+  --radius-xl: calc(var(--radius) + 6px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply m-0 min-w-[320px] bg-background font-sans text-foreground antialiased;
+    font-synthesis: none;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
+  ::selection {
+    background-color: #d9c3b3;
+    color: #171717;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

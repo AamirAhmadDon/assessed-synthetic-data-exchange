@@ -15,6 +15,11 @@ Stage B adds secure requester-only approved-request download delivery,
 append-only exchange audit events, exchange/audit history APIs and persisted
 evaluation-report retrieval.
 
+The **Frontend Sprint 1 foundation** adds a React + TypeScript workspace in
+`frontend/` covering authentication, protected routing, the black sidebar
+application shell, an Overview backed by real account and health endpoints,
+read-only account settings and honest placeholder pages for planned modules.
+
 > Sprint 1 does **not** generate synthetic data and does **not** run privacy
 > attacks. Stage B generates synthetic CSVs, but it does **not** claim they are
 > anonymous. Stage C detects PII candidates for manual review; it is not an
@@ -28,7 +33,8 @@ evaluation-report retrieval.
 
 ## Current status
 
-Sprint 1, Sprint 2 Stages A–D and Sprint 3 Stages A–B are implemented and verified:
+Backend Sprint 1, Sprint 2 Stages A–D and Sprint 3 Stages A–B are implemented and
+verified, together with the frontend Sprint 1 foundation:
 
 - Django 5.2 LTS + Django REST Framework backend.
 - PostgreSQL persistence with Psycopg 3.
@@ -68,8 +74,20 @@ Sprint 1, Sprint 2 Stages A–D and Sprint 3 Stages A–B are implemented and ve
 - Persisted evaluation-report retrieval for exchanges with deterministic
   completed-evaluation selection, optional explicit evaluation UUID, safe
   409/404 errors and no ML worker invocation.
-- Automated tests: **379 passed** in the final local run (see
+- Backend automated tests: **379 passed** in the final local run (see
   [Running tests](#running-tests) for the exact verification output).
+- Frontend foundation in `frontend/`: React 19 + TypeScript + Vite 8 + Tailwind
+  CSS 4 + React Router 8 + TanStack Query + Axios + Zod + React Hook Form, with
+  design tokens, reusable primitives, responsive sidebar/sheet shell, auth UI,
+  protected routes, session restore/logout and a typed API client.
+- Frontend integration is limited to real backend capabilities: registration,
+  login, profile retrieval, logout and health. Datasets, Profiling, Synthesis,
+  Evaluation and Exchange are honest placeholder routes in the frontend.
+- Frontend automated tests: **57 passed** in 10 Vitest/RTL test files (see
+  [Frontend tests](#frontend-tests)).
+- Frontend foundation documentation in `frontend/README.md` (setup, design
+  tokens, auth/API behaviour, responsive/accessibility notes, tests and
+  Sprint 2 readiness).
 - Documentation for architecture, database design, API, Sprint 1 delivery,
   Sprint 2 Stages A–D and Sprint 3 Stages A–B exchange requests, delivery,
   audit and report retrieval.
@@ -250,6 +268,12 @@ Sprint 1, Sprint 2 Stages A–D and Sprint 3 Stages A–B are implemented and ve
 | Default spaCy model | `en_core_web_sm` 3.8.0 (LG evaluated; not default) |
 | Configuration | python-dotenv |
 | Tests | pytest 9.2.0, pytest-django 4.14.0 |
+| Frontend language | TypeScript 7.0 (`strict`, no `any`) |
+| Frontend framework | React 19.3 + React Router 8.5 |
+| Frontend build and styling | Vite 8.4 + Tailwind CSS 4.3 |
+| Frontend UI | Radix UI primitives, shadcn/ui-style components, Lucide icons, Inter Variable |
+| Frontend data and forms | TanStack Query 5.108, Axios 1.22, Zod 4.6, React Hook Form 7.93 |
+| Frontend tests and lint | Vitest 5.1, Testing Library 16.3, jsdom 31.3, Oxlint 1.97 |
 
 ## Repository layout
 
@@ -270,6 +294,11 @@ Sprint 1, Sprint 2 Stages A–D and Sprint 3 Stages A–B are implemented and ve
 â”œâ”€â”€ tests/                 # isolated pytest suites and fake worker
 â”œâ”€â”€ workers/ml/            # standalone Python 3.12 JSON worker
 â”œâ”€â”€ .venv-ml/              # ignored Python 3.12 worker environment
+├── frontend/              # React + TypeScript workspace (Frontend Sprint 1)
+│   ├── src/               # shell, design system, auth, features, tests
+│   ├── public/            # ASDE favicon
+│   ├── .env.example       # VITE_* template (no secrets)
+│   └── README.md          # frontend setup, architecture, testing
 â”œâ”€â”€ .env.example           # documented environment template (no secrets)
 â”œâ”€â”€ .env                   # local secrets, ignored by Git
 â”œâ”€â”€ manage.py
@@ -286,6 +315,8 @@ Sprint 1, Sprint 2 Stages A–D and Sprint 3 Stages A–B are implemented and ve
 - Python 3.15.2 for the Django core `.venv` (the existing Sprint 1 environment).
 - Python 3.12.10 for the isolated `.venv-ml` worker environment.
 - A PostgreSQL role that can create databases if you want to run the test suite.
+- Node.js 22.22+ (Node 24 or 26 recommended) and npm for the `frontend/`
+  workspace; verified with Node.js 26.13.0.
 
 ### Python environment note
 
@@ -570,6 +601,88 @@ Invoke-RestMethod `
   -Headers @{ Authorization = "Token $token" }
 ```
 
+## Frontend (Sprint 1 foundation)
+
+The `frontend/` workspace is a React + TypeScript + Vite application
+integrated with the existing Django API. It does not replace or modify the
+backend.
+
+### What is real vs placeholder
+
+| Area | Status | Backing |
+|---|---|---|
+| Sign in / create account | Real | `POST /api/v1/accounts/login/`, `POST /api/v1/accounts/register/` |
+| Session restore / sign out | Real | `GET /api/v1/accounts/me/`, `POST /api/v1/accounts/logout/` |
+| Overview | Real | Signed-in profile plus live `GET /api/v1/health/` result |
+| Settings | Real (read-only) | Profile fields from `GET /api/v1/accounts/me/`; the backend exposes no profile editing endpoint |
+| Datasets, Profiling, Synthesis, Evaluation, Exchange | Honest placeholders | No frontend screens for these modules yet; no fake data or controls |
+| Protected routes, responsive shell, design system, API client | Real | Frontend foundation only |
+
+### Run locally with the dev proxy
+
+Start the backend first (see [Migrations and first run](#migrations-and-first-run)),
+then:
+
+```powershell
+Set-Location .\frontend
+npm install
+Copy-Item .env.example .env.local   # optional; defaults match local development
+npm run dev
+```
+
+Vite serves the app at `http://localhost:5173` and proxies `/api` requests to
+`http://127.0.0.1:8000` (`VITE_API_PROXY_TARGET`). The Vite dev proxy is used
+because the backend currently has no CORS configuration. Do not commit
+`.env.local`; only `.env.example` belongs in Git. Every `VITE_*` value is
+exposed to browser code, so never place secrets in them.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `VITE_API_BASE_URL` | `/api/v1` | Axios base URL; use an absolute URL only for production or direct API access |
+| `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8000` | Django origin used by the Vite dev proxy (development only) |
+| `VITE_API_TIMEOUT_MS` | `15000` | Request timeout in milliseconds |
+
+### Frontend scripts
+
+Run inside `frontend/`:
+
+| Command | Purpose |
+|---|---|
+| `npm run dev` | Start the Vite dev server with the `/api` proxy |
+| `npm run typecheck` | TypeScript project check (`tsc -b`) |
+| `npm run lint` | Oxlint React/TypeScript/oxc rules |
+| `npm run test` | Vitest + React Testing Library suite (single run) |
+| `npm run test:watch` | Vitest watch mode |
+| `npm run build` | Typecheck and production build to `frontend/dist/` |
+| `npm run preview` | Preview the production build locally |
+
+### Auth and API behaviour
+
+- Uses the existing DRF `TokenAuthentication`: `POST /accounts/login/` and
+  `POST /accounts/register/` return `{ token, user }`; protected requests send
+  `Authorization: Token <key>`.
+- The token is stored in `localStorage` under `asde.auth.token` (the backend
+  issues non-expiring tokens with no refresh flow). A saved token is verified
+  with `GET /accounts/me/` on load: a 401 clears it silently, while a network
+  or server failure keeps it and shows a notice on the sign-in screen.
+- Signing out calls `POST /accounts/logout/` and always clears the local
+  session even when the request fails.
+- API errors are normalised into one `ApiError` shape (DRF `detail`, field
+  errors, structured `{code, message, errors}`, network and timeout failures).
+- Registration sends only documented fields (`username`, `email`, `password`,
+  `password_confirm`, optional `first_name`/`last_name`) and never a role.
+- See [`frontend/README.md`](frontend/README.md) for architecture, design
+  tokens, the route map and detailed test coverage.
+
+### Production limitation (CORS and routing)
+
+The backend intentionally has no CORS configuration. `VITE_API_BASE_URL=/api/v1`
+therefore expects the production web server to serve the built SPA and
+reverse-proxy `/api` to Django on the same origin, with SPA history fallback to
+`index.html` for deep links. If the SPA is hosted on a separate origin, set an
+absolute `VITE_API_BASE_URL` **and** configure Django with explicit CORS
+allow-listed origins; that backend configuration is not part of this sprint.
+
 ## Running tests
 
 ```powershell
@@ -632,6 +745,35 @@ Latest verified result (17 December 2026):
 The exact timing and command results are recorded in
 [docs/sprint-3-stage-b.md](docs/sprint-3-stage-b.md).
 
+### Frontend tests
+
+```powershell
+Set-Location .\frontend
+npm install
+npm run test
+```
+
+The frontend suite uses Vitest, React Testing Library and jsdom. A mock Axios
+adapter is installed on the real `apiClient`, so tests exercise the actual
+interceptors, services, TanStack Query hooks, providers and router. Latest
+verified result (18 December 2026):
+
+```text
+Test Files  10 passed (10)
+Tests       57 passed (57)
+```
+
+Typecheck, lint and production build were also verified on the same date:
+
+```powershell
+npm run typecheck   # tsc -b
+npm run lint        # oxlint
+npm run build       # tsc -b && vite build
+```
+
+The backend test suite was not changed by the frontend foundation sprint; the
+379-passed backend result above remains the last recorded backend run.
+
 ## Security and production checklist
 
 Sprint 1 implements secure-by-default application behaviour, but a production
@@ -687,8 +829,14 @@ deployment still requires operation-specific configuration:
   dataset as fully anonymous based on these metrics alone.
 - Profiling is synchronous in Sprint 1. Put a production queue in front of it
   before accepting large concurrent workloads.
-- CORS is intentionally not enabled in Sprint 1 because there is no browser
-  frontend. Add explicit allowed origins when one is introduced.
+- Backend CORS is still intentionally not configured. The frontend uses the
+  Vite dev proxy locally and expects a same-origin `/api` reverse proxy in
+  production. If the SPA is hosted on a separate origin, add explicit
+  allow-listed CORS origins (and trusted CSRF origins if session auth is used)
+  before exposing the API.
+- Frontend DRF tokens are stored in `localStorage`, so any XSS on the frontend
+  origin can read the bearer token. Serve the app and API over HTTPS, avoid
+  untrusted scripts and add suitable security headers.
 - Upload validation is structural, not malware scanning. If untrusted users can
   upload files, scan files and isolate storage/workers appropriately.
 - The sensitive-data layer is heuristic and sampled. It is **not** an
@@ -787,6 +935,7 @@ placement, raw-file preservation and ingestion instructions.
 - [Sprint 3 Stage A — exchange request workflow](docs/sprint-3-stage-a.md)
 - [Sprint 3 Stage B — secure delivery, audit and report retrieval](docs/sprint-3-stage-b.md)
 - [Adult Census benchmark instructions](docs/benchmark-dataset.md)
+- [Frontend guide](frontend/README.md)
 
 ## Known limitations
 
@@ -838,7 +987,17 @@ placement, raw-file preservation and ingestion instructions.
   is enabled, regex/column-name heuristics still run with safe metadata. With
   `ASDE_PII_FALLBACK_TO_REGEX=False`, worker failure fails profiling safely.
 - Profiling is synchronous; no Celery/queue implementation yet.
-- No frontend or CORS configuration yet.
+- The frontend is a Sprint 1 foundation only. Authentication, session restore,
+  logout, Overview/health and read-only Settings are wired to the backend;
+  Datasets, Profiling, Synthesis, Evaluation and Exchange are honest placeholder
+  pages with no API integration yet. There is no profile editing, password
+  change, password reset or email-verification UI because the backend exposes
+  no endpoints for those flows.
+- Backend CORS remains unconfigured. Local development uses the Vite `/api`
+  proxy; production requires either a same-origin reverse proxy or explicit
+  backend CORS allow-listing, plus SPA history fallback to `index.html`.
+- Frontend DRF tokens live in `localStorage` and never expire (the backend has
+  no refresh flow); the app must be served over HTTPS and protected from XSS.
 - Presidio is not installed in the core `.venv`. Regex fallback detects emails,
   phones, SSNs, UK NI numbers and US passport-like values plus column-name
   heuristics; free-text names require the isolated Presidio/spaCy worker.
@@ -881,8 +1040,11 @@ placement, raw-file preservation and ingestion instructions.
 | Evaluation TSTR/MIA/DCR `unavailable` | The dataset is too small or lacks at least two target classes/non-null rows; inspect the safe `reason` field. Other metrics may still be `completed`. |
 | Swagger UI assets do not load | Swagger UI loads its JavaScript from a CDN; ensure browser network access. |
 | Static/admin styles missing | Run `python manage.py collectstatic` for a production static host. |
+| Frontend proxy error / `ECONNREFUSED` | Start the Django server at `http://127.0.0.1:8000` or set `VITE_API_PROXY_TARGET` in `frontend/.env.local`. |
+| Frontend shows "Unable to reach the ASDE server" | Confirm the backend is running and the frontend is served with the `/api` proxy (`npm run dev` locally, or a same-origin reverse proxy in production). |
+| CORS error in a separately hosted frontend | Serve the SPA and API from the same origin or add explicit backend CORS allow-listed origins. |
 
 ## Project identity
 
 **ASDE - Assessed Synthetic Data Exchange**
-**Current milestone: Sprint 1 complete; Sprint 2 Stages A–D implemented; Sprint 3 Stages A–B exchange request, secure delivery, audit and report retrieval implemented**
+**Current milestone: Sprint 1 complete; Sprint 2 Stages A–D implemented; Sprint 3 Stages A–B exchange request, secure delivery, audit and report retrieval implemented; Frontend Sprint 1 foundation implemented**
