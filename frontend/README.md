@@ -2,12 +2,16 @@
 
 React + TypeScript frontend for ASDE, integrated with the existing Django REST
 backend in this repository. This workspace delivers the **Frontend Sprint 1:
-Frontend Foundation** — design system, black sidebar app shell, authentication
-UI, protected routing, centralised API client and automated tests.
+Frontend Foundation** and **Frontend Sprint 2: Dataset Management & Data
+Profiling** — design system, black sidebar app shell, authentication UI,
+protected routing, centralised API client, dataset upload/list/detail/delete,
+schema and metadata review, persisted profiling reports with supported charts,
+and automated tests.
 
-The frontend never invents endpoints, roles, registration fields or token
-formats; the backend in `apps/accounts/` and `docs/api-documentation.md` is the
-source of truth.
+The frontend never invents endpoints, roles, registration fields, token formats,
+profiling metrics, histogram bins or frequency counts; the backend in
+`apps/accounts/`, `apps/datasets/`, `apps/profiling/` and
+`docs/api-documentation.md` is the source of truth.
 
 ## What is real vs placeholder
 
@@ -18,9 +22,11 @@ source of truth.
 | Session restore | Real | Saved token verified with `GET /api/v1/accounts/me/` on load |
 | Sign out | Real | `POST /api/v1/accounts/logout/` followed by local token/session cleanup (local cleanup also happens if the request fails) |
 | Overview (`/overview`) | Real | Signed-in account summary, module availability from the registry, live service/database status from `GET /api/v1/health/` with refresh and error states |
+| Datasets (`/datasets`, `/datasets/:datasetId`) | Real | Owner-scoped paginated list (newest first), multipart CSV upload with client + backend validation and structured CSV validation issues, metadata and schema review, re-validation, delete confirmation and latest profiling summary |
+| Profiling (`/profiling`, `/profiling/:datasetId`) | Real | Dataset profiling status index and full persisted report: summary metrics, quality findings, missing-value chart and table, categorical top-value chart and table, expandable column statistics and sensitive-data candidates; synchronous run/re-profile |
+| Synthesis, Evaluation, Exchange | **Honest placeholders** | Planned-module pages explaining the module is not yet available. No fake tables, charts, sample numbers or disabled mock actions |
 | Settings (`/settings`) | Real, read-only | Profile fields from `GET /api/v1/accounts/me/` and session sign-out; no profile or password editing because the backend exposes no such endpoints |
-| Datasets, Profiling, Synthesis, Evaluation, Exchange | **Honest placeholders** | Planned-module pages explaining the module is not yet available. No fake tables, charts, sample numbers or disabled mock actions |
-| App shell, protected routes, design system, API client | Real | Responsive sidebar/sheet navigation, account menu, skip link, typed Axios client, error normalisation, tests |
+| App shell, protected routes, design system, API client, charts | Real | Responsive sidebar/sheet navigation, account menu, skip link, typed Axios client, error normalisation, Recharts charts backed only by persisted report data, tests |
 
 ## Tech stack
 
@@ -33,6 +39,8 @@ source of truth.
 - **React Router 8** (`createBrowserRouter`, data router, lazy route modules)
 - **TanStack Query 5** for server state; **Axios 1** for HTTP
 - **Zod 4** + **React Hook Form 7** + `@hookform/resolvers` for forms
+- **Recharts 3** (`recharts ^3.11.3`) for the supported horizontal bar charts
+  on the profiling report; it is loaded lazily with the report route
 - **Lucide React** icons; **Inter Variable** self-hosted via `@fontsource-variable/inter`
 - **Vitest 5**, **React Testing Library 16**, **jest-dom**, **user-event**, **jsdom**
 - **Oxlint 1** for linting
@@ -80,12 +88,14 @@ to browser code, so do not put secrets in them.
 | `VITE_API_BASE_URL` | `/api/v1` | Base URL used by the Axios client |
 | `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8000` | Django origin for the Vite dev-server `/api` proxy (development only; not shipped to browser bundles) |
 | `VITE_API_TIMEOUT_MS` | `15000` | Request timeout in milliseconds; invalid or non-positive values fall back to `15000` |
+| `VITE_MAX_UPLOAD_SIZE_BYTES` | `26214400` (25 MB) | Client-side upload size guard mirroring the backend `ASDE_MAX_UPLOAD_SIZE_BYTES` setting; invalid or non-positive values fall back to 25 MB. The backend remains authoritative |
 
-`VITE_API_BASE_URL` and `VITE_API_TIMEOUT_MS` are read once at startup in
-`src/config/env.ts`. To point the frontend at a different backend origin, set an
-absolute `VITE_API_BASE_URL` (for example `https://api.example.com/api/v1`) and
-ensure that backend allows the frontend origin (see [Production
-notes](#production-notes)).
+`VITE_API_BASE_URL`, `VITE_API_TIMEOUT_MS` and `VITE_MAX_UPLOAD_SIZE_BYTES` are
+read once at startup in `src/config/env.ts`. Dataset pagination uses a fixed
+`DATASET_PAGE_SIZE` of `20`, matching the backend DRF page size. To point the
+frontend at a different backend origin, set an absolute `VITE_API_BASE_URL` (for
+example `https://api.example.com/api/v1`) and ensure that backend allows the
+frontend origin (see [Production notes](#production-notes)).
 
 ## Scripts
 
@@ -121,7 +131,7 @@ frontend/
 |   |   `-- lazyPages.ts       # Lazy route components (code splitting)
 |   |-- styles/index.css       # Tailwind v4 import, ASDE theme tokens, shadcn vars
 |   |-- config/
-|   |   |-- env.ts             # API base URL / timeout resolution
+|   |   |-- env.ts             # API base URL, timeout, upload size guard, page size
 |   |   `-- modules.ts         # Single module/nav registry (available vs planned)
 |   |-- lib/
 |   |   |-- api/
@@ -130,25 +140,34 @@ frontend/
 |   |   |   |-- errors.ts      # ApiError class and response/network normalisation
 |   |   |   `-- tokenStorage.ts# localStorage token persistence (asde.auth.token)
 |   |   |-- navigation.ts      # Safe internal post-auth redirect handling
-|   |   |-- format.ts          # Display name, initials, role labels, dates
+|   |   |-- pagination.ts      # Safe `?page=` parsing for backend pagination
+|   |   |-- format.ts          # Dates, numbers, percentages, statistics, sizes, durations
 |   |   `-- utils.ts           # cn() class merging helper
 |   |-- hooks/useDocumentTitle.ts
 |   |-- types/api.ts           # Shared backend response types
 |   |-- components/
 |   |   |-- ui/                # Button, Input, Label, Card, Dialog, Sheet, Select,
-|   |   |                      # DropdownMenu, Table (shadcn-style primitives)
+|   |   |                      # DropdownMenu, Table, Textarea (shadcn-style primitives)
 |   |   |-- common/            # BrandMark, FormField, FormAlert, PasswordInput,
 |   |   |                      # PageHeader, MetricCard, StatusIndicator, EmptyState,
-|   |   |                      # ErrorState, LoadingIndicator/FullPageLoader
+|   |   |                      # ErrorState, LoadingIndicator, PaginationControls
 |   |   `-- layout/            # AppLayout, AppSidebar/SidebarContent, Topbar
 |   |-- features/
 |   |   |-- auth/              # Pages, schemas, service, AuthProvider/context,
 |   |   |                      # route guards, AuthLayout, error mapping
 |   |   |-- overview/          # Overview page, health query, overview service
+|   |   |-- datasets/          # Dataset list/detail pages, upload/delete dialogs,
+|   |   |                      # metadata/schema/profiling cards, service, schemas,
+|   |   |                      # query hooks/keys, error mapping, presentation
+|   |   |-- profiling/         # Profiling index/detail pages, report sections
+|   |   |                      # (summary, quality, missing values, categorical
+|   |   |                      # distributions, column statistics, sensitive data),
+|   |   |                      # pure chart data builders, service, query hooks
 |   |   |-- settings/          # Read-only account settings + sign-out
 |   |   |-- placeholders/      # Honest planned-module page
 |   |   `-- misc/              # In-shell not-found page
-|   `-- test/                  # setup.ts, mockApi.ts, renderApp.tsx, fixtures.ts
+|   `-- test/                  # setup.ts, mockApi.ts, authenticatedApi.ts,
+|                              # renderApp.tsx, fixtures.ts
 `-- README.md
 ```
 
@@ -172,8 +191,10 @@ Routes:
 | `/register` | Public only | Real registration form |
 | `/` | Protected | Redirects to `/overview` |
 | `/overview` | Protected | Real account + module + health overview |
-| `/datasets` | Protected | Honest placeholder |
-| `/profiling` | Protected | Honest placeholder |
+| `/datasets` | Protected | Real dataset list, upload dialog and delete actions |
+| `/datasets/:datasetId` | Protected | Real dataset metadata, schema, validation and profiling summary |
+| `/profiling` | Protected | Real dataset profiling status index |
+| `/profiling/:datasetId` | Protected | Real latest persisted report, run/re-profile action |
 | `/synthesis` | Protected | Honest placeholder |
 | `/evaluation` | Protected | Honest placeholder |
 | `/exchange` | Protected | Honest placeholder |
@@ -181,8 +202,13 @@ Routes:
 | `*` | Protected | In-shell not-found page |
 
 Route components are lazily imported so the public sign-in screen does not
-download the workspace shell or future feature code. Lazy boundaries are wrapped
-in `Suspense` with the shared loading indicator.
+download the workspace shell or feature code. The profiling report route also
+lazy-loads Recharts in its own chunk; the lazy boundaries are wrapped in
+`Suspense` with the shared loading indicator. Sidebar navigation uses prefix
+matching so nested routes such as `/datasets/:datasetId` and
+`/profiling/:datasetId` keep their parent destination active. Breadcrumbs and
+document titles are set per page, and all detail routes support direct refresh
+via the SPA history fallback described in [Production notes](#production-notes).
 
 ## Design system
 
@@ -210,8 +236,8 @@ Accessible derivatives extend the palette where needed: `asde-copper-strong`
 
 Principles applied:
 
-- Copper is reserved for primary actions, active navigation and focus rings;
-  gold is used sparingly.
+- Copper is reserved for primary actions, active navigation, focus rings and
+  chart bars; gold is used sparingly.
 - No gradients, neon, glassmorphism, decorative SVG illustrations, noisy
   backgrounds, oversized rounding, heavy shadows or ornamental animation.
 - Buttons have distinct primary (copper fill), secondary (light bordered) and
@@ -222,6 +248,29 @@ Principles applied:
 - `prefers-reduced-motion` collapses animations and transitions to near zero.
 - Styling intentionally stays close to Tailwind utilities plus the token layer;
   semibold and CSS variables keep the look consistent across modules.
+
+### Charts
+
+Recharts is used only where the persisted profiling report returns suitable
+frequency data:
+
+- **Missing values** — horizontal bar chart of missing-cell counts for at most
+  the top 10 columns with missing data (ranked by missing count descending, then
+  column name). A companion table lists the persisted `columns_with_missing`
+  rows (or derives them from column statistics when absent).
+- **Categorical top values** — horizontal bar chart and table of the persisted
+  `top_values` for the column selected in a client-side selector. The selector
+  only offers unredacted categorical/string columns that have persisted
+  `top_values`; frequencies are capped by the backend profiling configuration
+  and are not a complete frequency table.
+
+Charts use the ASDE palette (`#965e3c` for missing counts, `#a66a45` for top
+values) on card/surface backgrounds with the existing border tokens. Each chart
+is wrapped in an accessible `<figure>` with a caption and is paired with a data
+table or an honest no-data message. There are **no numeric histograms** because
+the backend report schema returns numeric summary statistics only — no histogram
+bins, binned distributions or raw samples. Redacted columns (`values_redacted:
+true`) are excluded from charts and clearly called out in the report.
 
 ## Auth and API integration
 
@@ -234,15 +283,27 @@ Principles applied:
 | `GET` | `/accounts/me/` | Token | Current user profile; used for session restore and settings/overview |
 | `POST` | `/accounts/logout/` | Token | Deletes the current DRF token; returns `204`. Session is locally cleared even if this request fails |
 | `GET` | `/health/` | AllowAny | Live API/database status displayed on Overview; `503 { status, database }` is treated as a failed query with retry/refresh |
+| `GET` | `/datasets/?page=&page_size=` | Token | Paginated dataset list (newest first, owner-scoped unless staff/admin). Used by `/datasets` and the `/profiling` status index |
+| `POST` | `/datasets/` | Token | Multipart CSV upload (`file` required `.csv`; optional trimmed `name` max 200, `description` max 5000). Validates synchronously, stores metadata and profiles; returns `201` with `completed` or `failed` profile status |
+| `GET` | `/datasets/{uuid}/` | Token | Dataset metadata, schema, validation state and profiling status |
+| `DELETE` | `/datasets/{uuid}/` | Token | Deletes dataset, private file and its profiling reports (`204`) |
+| `POST` | `/datasets/{uuid}/validate/` | Token | Re-validates a dataset; returns updated dataset (`200`) or structured validation error (`400`) |
+| `GET` | `/datasets/{uuid}/profile/` | Token | Latest persisted profiling report (`200`) or `404` when no report exists yet |
+| `POST` | `/datasets/{uuid}/profile/` | Token | Validates the dataset first if needed, then synchronously computes and stores a new immutable report (`201`); `400` structured validation error, `404` dataset not found, `500` `{ code: "profiling_failed", message }` |
 
-The frontend does not call any other backend endpoint. Registration never sends
-`role`, `is_staff`, `is_admin` or other privilege fields; role is read from the
-profile returned by the backend.
+The frontend does not call any other backend endpoint and adds no unsupported
+query parameters. The datasets API exposes only `page`/`page_size` (no search,
+filter or custom sort parameters), and the profiling API exposes no polling,
+progress or report-history endpoint. Registration never sends `role`,
+`is_staff`, `is_admin` or other privilege fields; role is read from the profile
+returned by the backend.
 
 ### Token and session behaviour
 
 - DRF `TokenAuthentication`: protected requests send `Authorization: Token <key>`.
-  The token is stored in `localStorage` under the key `asde.auth.token`.
+  The token is stored in `localStorage` under the key `asde.auth.token`. No
+  dataset metadata, report contents or file data are written to `localStorage`
+  or `sessionStorage`; server state stays in the in-memory TanStack Query cache.
 - Public login/register requests never send an existing `Authorization` header
   (a stale token would otherwise cause DRF's `LoginView` token check to reject
   the request before credentials are checked).
@@ -250,9 +311,13 @@ profile returned by the backend.
   it. A `401` clears the token silently; a network or server failure keeps the
   saved token, marks the visitor unauthenticated and shows a notice on the login
   page so they can retry or sign in again.
-- Any `401` from a protected request clears the token, clears React Query cached
-  data and shows the session-ended notice on the login screen. `401` responses
-  from the login/register attempts do not trigger this global handler.
+- Any `401` from a protected request (including datasets and profiling)
+  clears the token, clears React Query cached data and shows the session-ended
+  notice on the login screen. `401` responses from the login/register attempts
+  do not trigger this global handler.
+- `403` responses on dataset/profiling detail pages show an explicit access
+  denied state; `404` responses show a not-found state, including out-of-range
+  paginated dataset pages which offer a return to page 1.
 - Login and registration redirect to a sanitised internal `from` path (path,
   search, hash only; never external origins or `/login`/`/register` loops) or to
   `/overview`.
@@ -275,20 +340,114 @@ interceptors in `interceptors.ts`:
 
 `ApiError` captures `status`, `code` (structured backend code, or a transport
 code such as `ERR_NETWORK`, `ECONNABORTED`, `ETIMEDOUT`), `message`,
-`fieldErrors`, `details` and `isNetworkError` / `isTimeout` flags. Supported
-backend shapes:
+`fieldErrors`, `details` and `isNetworkError` / `isTimeout` / `isCanceled`
+flags. Supported backend shapes:
 
 - DRF `{ "detail": "..." }`
 - DRF field errors `{ "field": ["..."] }` (extracted only for 4xx responses, so
   the 503 health payload is not misread as field errors)
-- structured `{ "code", "message", "errors": [...] }`
-- transport failures: network unavailable, timeout, and safe HTTP fallbacks
+- structured `{ "code", "message", "errors": [...] }`, including dataset CSV
+  validation issues with optional `row_number` and `column`
+- transport failures: network unavailable, timeout, request cancellation and
+  safe HTTP fallbacks
 
-Login and registration map backend field errors onto the matching React Hook
-Form fields and show non-field errors in a form-level alert. Client-side Zod
-validation runs before any request and mirrors the documented input rules
-(required fields, email format, username character set, 8-128 character
-password, password confirmation match).
+All feature services (`datasetService`, `profilingService`) call the central
+`apiClient`; pages never use raw Axios and do not log dataset contents or error
+payloads. Login, registration and upload forms map backend field errors onto
+the matching React Hook Form fields and show non-field errors in a form-level
+alert. Client-side Zod validation runs before requests and mirrors documented
+input rules.
+
+### Dataset management behaviour
+
+- **List (`/datasets`)** — `GET /datasets/?page=&page_size=20`, newest first.
+  Loading, refetching, empty, error/retry and out-of-range page (`404`) states
+  are explicit; pagination controls use backend `previous`/`next` and `?page=`.
+  There is no invented search, filter or sort UI.
+- **Upload dialog** — Local validation requires a non-empty `.csv` file up to
+  `VITE_MAX_UPLOAD_SIZE_BYTES`, with optional trimmed name (max 200) and
+  description (max 5000). The request sends `FormData` with `file` and optional
+  `name`/`description`; no manual `Content-Type` is set so the browser generates
+  the multipart boundary. While pending, controls are disabled, upload progress
+  is shown when total size is known, and **Cancel upload** aborts the client
+  request (cancellation is not shown as a server error). DRF field errors map to
+  the matching fields; structured `400 { code: "dataset_invalid", message,
+  errors: [...] }` responses display each CSV validation issue with row/column
+  context when provided; network and other failures show a recoverable alert.
+  Successful uploads clear stale errors, refresh cache and navigate to the new
+  dataset detail.
+- **Detail (`/datasets/:datasetId`)** — Displays backend metadata (owner, file
+  name/format/size, record/column counts, description, statuses, timestamps and
+  ID), inferred schema table (zero-based positions, types and nullability) and
+  persisted validation issues. The profiling summary card shows completeness,
+  duplicates, profiled columns/records, generation time and engine from the
+  latest report, or an honest no-report state; a failed profiling status shows
+  `profile_error`. **Re-validate** posts to `/validate/` with a pending state,
+  surfaces structured validation issues on failure, and refreshes dataset/list/
+  profiling queries because validation can change persisted state on either
+  outcome. **Delete** opens a confirmation dialog; failures keep the dialog
+  open and show the backend message; success removes dataset/profile detail
+  caches, invalidates lists, and returns to `/datasets` (list deletion moves to
+  the previous page if the last row on a later page was removed).
+- No file contents, previews, public download links or fake metrics are shown
+  because the backend does not expose raw dataset contents here.
+
+### Profiling report behaviour
+
+- **Index (`/profiling`)** — Uses the paginated datasets API to show validation
+  and profiling status per dataset and links to `/profiling/:datasetId` with
+  labels such as “View report”, “Open & retry” or “Run profiling”. Loading,
+  refetching, empty, error/retry and out-of-range page states are handled.
+- **Workspace (`/profiling/:datasetId`)** — Loads dataset metadata and
+  `GET /datasets/{uuid}/profile/`. A `404` for the report means no report has
+  been stored yet and shows an honest empty state with **Run profiling**; other
+  report failures show an error with retry. Dataset `404`/`403` errors show
+  recovery/back navigation.
+- **Run / Re-profile** — `POST /datasets/{uuid}/profile/` with no body. The
+  backend validates the dataset if needed and profiles synchronously, so the
+  button shows a pending/disabled state instead of polling. A `400` displays
+  structured validation issues; a `500` `profiling_failed` message is surfaced.
+  Success stores the immutable report in the cache and refreshes dataset detail/
+  lists; failure refreshes dataset metadata because the backend may record
+  failed profile/validation state, while any previously loaded latest report
+  remains visible.
+- **Report sections** — Summary metrics (records, columns, completeness,
+  missing cells, duplicate rows, file size, memory usage, engine, duration,
+  timestamps and column-type breakdown); quality report (cells, missing cells/
+  rows/columns, duplicates, empty/constant columns, non-finite numeric values
+  and findings with severity/message); missing-values chart and table;
+  categorical distribution selector with chart and top-values table; expandable
+  column statistics; sensitive-data analysis.
+- **Column statistics** — Common fields (position, pandas dtype, non-null,
+  missing count/rate, unique count/rate) plus type-specific fields: numeric
+  summaries (count, mean, median, std, min, max, Q1, Q3, IQR, zeros, negative
+  and non-finite counts), boolean counts/percentages/parse failures with a
+  true/false proportion bar, datetime min/max/range/parse failures/timezone, and
+  categorical cardinality/most-frequent/top values. Redacted numeric columns
+  omit numeric statistics; redacted categorical columns show `[redacted]` and
+  no top-value table, with explanatory notices. Missing or null fields degrade
+  to `—`/“Not available” rather than fabricated values.
+- **Sensitive data** — Displays persisted method metadata, flagged columns with
+  classifications/rule matches/entity types, manual-review columns, detected
+  entity types, disclaimer, limitations and `analysis_error` when present.
+  Copy makes clear these are heuristic candidates for manual review, not an
+  anonymisation guarantee.
+
+### Query cache and invalidation
+
+TanStack Query keys are centralised in `datasetKeys.ts` and `profilingKeys.ts`:
+
+- `['datasets', 'list', { page }]` for paginated lists (shared by datasets and
+  profiling index pages),
+- `['datasets', 'detail', datasetId]` for dataset detail,
+- `['profiling', 'detail', datasetId]` for the latest report.
+
+Upload invalidates dataset lists; validation updates/invalidates dataset
+detail/lists and clears/invalidates profiling data; deletion removes dataset
+and profiling detail cache entries and invalidates lists; report generation
+sets the new report cache entry and invalidates dataset detail/lists. Logout or
+a global `401` clears the entire cache. No dataset or report data is persisted
+to browser storage.
 
 ## Responsive layout and accessibility
 
@@ -298,15 +457,21 @@ password, password confirmation match).
   opened from a menu button in the sticky top bar; it closes on navigation,
   Escape or overlay click and restores focus to its trigger.
 - Top bar shows the current page name and an account dropdown with Settings and
-  Sign out.
+  Sign out. Nested dataset/profiling routes keep their parent sidebar item
+  active via prefix matching.
 - A skip link jumps to `#main-content`; landmarks (`aside`, `nav`, `header`,
   `main`) carry labels; active navigation uses `aria-current="page"` and a
-  copper indicator.
+  copper indicator. Breadcrumbs and document titles reflect the current page
+  and dataset where available.
 - Forms use explicit labels, `aria-invalid`, `aria-describedby` links to error
   text and `role="alert"` for form errors; loading buttons expose `aria-busy`
-  and remain disabled.
+  and remain disabled. Dialogs trap focus via Radix and prevent dismissal while
+  upload/delete requests are pending.
 - Focus-visible rings use copper on light surfaces and gold on the dark sidebar;
   muted text tones are chosen for readable contrast on cards and workspace.
+- Charts are wrapped in `<figure>` elements with captions/accessible names and
+  are backed by data tables; expandable column details use native `<details>`/
+  `<summary>` controls that remain keyboard-operable.
 - Planned modules are marked in the nav and on Overview, and placeholder pages
   state clearly what is not yet implemented.
 
@@ -314,9 +479,13 @@ password, password confirmation match).
 
 Tests use Vitest with jsdom and React Testing Library. Instead of mocking
 services or hooks, each test installs a mock Axios adapter on the **real**
-`apiClient` (`src/test/mockApi.ts`), so real interceptors, error normalisation,
-services and TanStack Query hooks execute. `renderApp()` renders the real route
-tree inside a memory router with real `QueryClientProvider` and `AuthProvider`.
+`apiClient` (`src/test/mockApi.ts`, with `installAuthenticatedMockApi` supplying
+the `/accounts/me/` response), so real interceptors, authentication headers,
+error normalisation, services and TanStack Query hooks execute. `renderApp()`
+renders the real route tree inside a memory router with real
+`QueryClientProvider` and `AuthProvider`. Recharts receives its
+`initialDimension` fallback in jsdom, and test timeouts allow cold lazy route
+chunks (including the Recharts report route) to load under parallel workers.
 
 Run:
 
@@ -327,8 +496,8 @@ npm run test
 Latest verified result (18 December 2026):
 
 ```text
-Test Files  10 passed (10)
-Tests       57 passed (57)
+Test Files  16 passed (16)
+Tests       98 passed (98)
 ```
 
 Coverage by suite:
@@ -336,22 +505,28 @@ Coverage by suite:
 | Suite | What is covered |
 |---|---|
 | `src/app/App.test.tsx` | App renders the sign-in screen when unauthenticated |
-| `src/app/layout.test.tsx` | Sidebar/app-shell render, all 7 destinations, active states, navigation, root redirect, in-shell not-found, honest placeholder pages, responsive sheet open/close/navigate, skip link and landmarks |
+| `src/app/layout.test.tsx` | Sidebar/app-shell render, all 7 destinations, active states, navigation, root redirect, in-shell not-found, real Datasets route, honest placeholder pages for remaining planned modules, responsive sheet open/close/navigate, skip link and landmarks |
 | `src/components/ui/button.test.tsx` | Interaction, keyboard activation, primary/secondary/destructive distinctions, focus/active classes, disabled state, loading state with spinner and click suppression, `asChild` link composition |
 | `src/components/ui/input.test.tsx` | Label/error associations, `aria-invalid` lifecycle, password visibility toggle |
 | `src/lib/navigation.test.ts` | Safe internal redirects; rejects external, protocol-relative, backslash and auth-loop targets |
-| `src/lib/api/client.test.ts` | Env defaults/normalisation, client base URL/timeout/headers, token header injection, public-auth exception, 401 token clearing and listener notification, DRF detail/field/structured errors, 500/503 fallbacks, network and timeout failures |
+| `src/lib/api/client.test.ts` | Env defaults/normalisation, upload size config, client base URL/timeout/headers, token header injection, public-auth exception, 401 token clearing and listener notification, DRF detail/field/structured errors, 500/503 fallbacks, cancellation, network and timeout failures |
 | `src/features/auth/auth.login.test.tsx` | Client validation with no request, loading/disabled state during sign-in, success redirect + token storage + body shape, invalid credential message, network failure recovery |
 | `src/features/auth/auth.register.test.tsx` | Required/format/password-match validation, successful registration payload (trimmed fields, no role), backend field-error mapping, form-level alert for non-field errors |
 | `src/features/auth/auth.session.test.tsx` | Protected-route redirect and post-login return, session restore via `/accounts/me/`, invalid token cleared on 401, transient restore error keeps token + notice, authenticated user redirected away from `/login`, server logout, local logout on failed logout request |
-| `src/features/overview/OverviewPage.test.tsx` | Real profile/role/module metrics, raw health values, token header on health request, 503 failure state and refresh recovery |
+| `src/features/overview/OverviewPage.test.tsx` | Real profile/role/module metrics (4 of 7 available, 3 planned), raw health values, token header on health request, 503 failure state and refresh recovery |
+| `src/features/datasets/datasets.list.test.tsx` | Auth header and pagination query params, page navigation, empty state, retrieval error/retry, out-of-range page 404 recovery, delete confirmation/pending state/cache refresh, delete failure keeps dialog open with backend error |
+| `src/features/datasets/dataset.upload.test.tsx` | Required CSV validation, extension/empty/size checks before requests, multipart `FormData` with optional metadata + auth header + progress/loading/disabled state + navigation, backend field errors and structured CSV validation issues, network error recovery, abort/cancel handling |
+| `src/features/datasets/dataset.detail.test.tsx` | Direct load of metadata/schema/latest profiling summary with active nested navigation, failed profile warning and honest no-report state, re-validation pending/refresh, structured validation issues on failure, delete and return to refreshed list, 404 retry recovery, 403 access denied |
+| `src/features/profiling/profiling.index.test.tsx` | Profiling status index rows/links, backend pagination, empty state, retrieval error/retry, out-of-range page 404 recovery |
+| `src/features/profiling/profiling.detail.test.tsx` | Full report rendering (summary, quality, missing/numeric/categorical/sensitive data, charts and table values), loading states, no-report empty state and synchronous run with pending state, profile/validation failures while retaining latest report, retrieval error/retry, dataset 404, categorical column switching, zero-missing empty state, partial/null sensitive data tolerance |
+| `src/features/profiling/lib/chartData.test.ts` | Label truncation, missing-value chart ranking/filtering/top-10 cap, missing table quality/fallback selection, categorical top-value mapping and redaction exclusion, chart-column filtering, column-type breakdown |
 
 Also verified on 18 December 2026:
 
 ```text
 npm run typecheck   # tsc -b, no errors
 npm run lint        # oxlint, no warnings or errors
-npm run build       # tsc -b && vite build, success (code-split chunks)
+npm run build       # tsc -b && vite build, success (code-split lazy route chunks)
 ```
 
 ## Production notes
@@ -364,47 +539,82 @@ npm run build       # tsc -b && vite build, success (code-split chunks)
   origins if session auth is ever used) to the backend. Backend CORS changes are
   not part of this sprint.
 - **SPA routing:** the production server must rewrite unknown non-API paths to
-  `index.html` so deep links such as `/settings` work on refresh.
+  `index.html` so deep links such as `/settings`, `/datasets/{uuid}` and
+  `/profiling/{uuid}` work on refresh.
+- **Upload limits and timeouts:** keep `VITE_MAX_UPLOAD_SIZE_BYTES` aligned with
+  backend `ASDE_MAX_UPLOAD_SIZE_BYTES` (backend remains authoritative). Because
+  upload validation and profiling run synchronously on the backend, the reverse
+  proxy/client timeout (`VITE_API_TIMEOUT_MS`) must accommodate allowed files or
+  large uploads may time out client-side while the server finishes processing.
 - **Vite proxy:** `VITE_API_PROXY_TARGET` only configures `npm run dev`; it is
   not used by the production build.
 - **HTTPS:** serve the app and API over HTTPS; tokens are bearer credentials
   stored in `localStorage`.
 - **Security headers:** configure CSP and related headers at the hosting layer.
+- **Caching/static assets:** serve hashed Vite assets with long-lived caching;
+  the Recharts profiling report is split into its own lazy chunk.
 
 ## Limitations (current sprint)
 
-- Only authentication, session handling, Overview/health, read-only Settings
-  and shell/navigation are implemented against the backend.
-- Datasets, Profiling, Synthesis, Evaluation and Exchange are honest
-  placeholder pages; their APIs exist in the backend but are not yet consumed
-  here.
+- Synthesis, Evaluation and Exchange are honest placeholder pages; their
+  backend APIs exist but no frontend screens consume them yet.
+- Profiling is synchronous and bounded by the backend. The UI shows pending
+  states where supported but has no job queue, streaming progress, cancellation
+  for the profile POST, or report-history browser; only the latest persisted
+  report is displayed and every successful POST stores a new immutable report.
+- The profiling report schema returns numeric summary statistics only, not
+  histogram bins, binned distributions or raw samples; therefore no numeric
+  histograms, box plots, heatmaps or raw-row previews are drawn. Categorical
+  top values are capped by the backend and are not complete frequency tables.
+- Redaction follows persisted backend flags: redacted columns are excluded from
+  charts with an explicit notice, categorical redacted values appear as
+  `[redacted]`, and redacted numeric columns omit numeric summaries.
+- No dataset rename/edit, download/export, search, filtering or custom sorting
+  UI; the backend exposes no endpoints or query parameters for them. Dataset
+  pagination is fixed at 20 rows per page.
+- Uploads use a single multipart request with a client-side size guard mirroring
+  the backend limit (25 MB default); there is no chunked/resumable upload.
+  Aborting a client request does not cancel synchronous server-side validation/
+  profiling already in progress.
 - No profile editing, password change, password reset or email verification UI;
   the backend exposes no endpoints for those flows yet.
 - No token refresh/expiry UX (backend tokens do not expire), no "remember me"
   toggle, no multi-tab logout synchronisation, and no client-side role-based
-  route restrictions beyond displaying the backend-provided role.
+  route restrictions beyond displaying the backend-provided role and backend
+  ownership responses.
 - No dark/light theme switch; the ASDE visual identity is fixed to the matte
   black/workspace palette.
-- No charts or data visualisation library; none are needed for the foundation.
 - No end-to-end browser tests, visual regression tests or deployment
   configuration yet; coverage is unit/component/integration-style tests in
   jsdom.
 - No i18n framework.
 
-## Sprint 2 readiness
+## Sprint 3 readiness
 
-The foundation is structured so upcoming modules can be added without reworking
-cross-cutting concerns:
+The dataset and profiling features establish the pattern for upcoming modules
+without reworking cross-cutting concerns:
 
 - Add a module entry to `src/config/modules.ts` and a lazy route in
-  `src/app/lazyPages.ts` + `src/app/router.tsx`; the sidebar, Overview table and
-  top-bar label read from the same registry.
+  `src/app/lazyPages.ts` + `src/app/router.tsx`; the sidebar, Overview table,
+  top-bar label and breadcrumb patterns read from the same conventions.
 - Add typed services that use the shared `apiClient` and throw the normalised
-  `ApiError`; use TanStack Query hooks for server state.
+  `ApiError`; use TanStack Query hooks with feature query keys, explicit
+  invalidation, and loading/refetching/empty/error/retry states (including
+  `401`/`403`/`404` handling) as implemented for datasets and profiling.
 - Reuse the design tokens and primitives (`Button`, `Input`, `Label`, `Card`,
-  `Table`, `Dialog`, `Sheet`, `Select`, `DropdownMenu`, `FormField`, `PageHeader`,
-  `StatusIndicator`, `EmptyState`, `ErrorState`, `LoadingIndicator`) for
-  consistent behaviour and accessibility.
-- Extend the test helpers (`installMockApi`, `renderApp`, fixtures) so new
-  feature tests continue exercising the real client, interceptors, auth
-  provider and router.
+  `Table`, `Dialog`, `Sheet`, `Select`, `DropdownMenu`, `Textarea`, `FormField`,
+  `PageHeader`, `StatusIndicator`, `EmptyState`, `ErrorState`,
+  `LoadingIndicator`, `PaginationControls`) for consistent behaviour and
+  accessibility.
+- For charts, follow the profiling approach: keep pure data-shaping/ranking
+  helpers in `lib/` with dedicated unit tests, render with Recharts only when
+  persisted data supports the visualisation, and pair charts with accessible
+  figures/tables and explicit no-data/redaction states. Future synthesis,
+  evaluation and exchange screens must chart only real API metrics.
+- Extend the test helpers (`installMockApi`, `installAuthenticatedMockApi`,
+  `renderApp`, fixtures) so new feature tests continue exercising the real
+  client, interceptors, auth provider, router and TanStack Query hooks. Keep
+  dataset contents out of browser storage and logs.
+- Future exchange/download UI should stream through the authenticated API client
+  and backend authorization rules rather than introducing public URLs, tokens or
+  mock bypasses.

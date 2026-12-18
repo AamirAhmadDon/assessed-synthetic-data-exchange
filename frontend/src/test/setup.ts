@@ -4,9 +4,10 @@ import { afterEach } from 'vitest'
 
 import { restoreMockApi } from './mockApi'
 
-// Lazy route modules can take longer than the 1s default to transform when a
-// cold test worker loads a route for the first time.
-configure({ asyncUtilTimeout: 3000 })
+// Lazy route modules (including Recharts on the profiling report) can take
+// several seconds to transform when a cold test worker loads them under
+// parallel load, so allow generous wait time for route content to appear.
+configure({ asyncUtilTimeout: 15000 })
 
 afterEach(() => {
   cleanup()
@@ -30,19 +31,9 @@ if (typeof Element !== 'undefined') {
   }
 }
 
-class ResizeObserverStub {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-}
-
-if (!('ResizeObserver' in globalThis)) {
-  Object.defineProperty(globalThis, 'ResizeObserver', {
-    writable: true,
-    configurable: true,
-    value: ResizeObserverStub,
-  })
-}
+// Recharts intentionally falls back to its `initialDimension` prop when
+// ResizeObserver is unavailable (as in jsdom). Do not polyfill ResizeObserver
+// here: a no-op stub makes Recharts measure the unlaid-out container as 0×0.
 
 if (
   typeof window !== 'undefined' &&

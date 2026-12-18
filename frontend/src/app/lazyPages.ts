@@ -26,6 +26,30 @@ export const OverviewPage = lazy(() =>
   })),
 )
 
+export const DatasetsPage = lazy(() =>
+  import('@/features/datasets/pages/DatasetsPage').then((module) => ({
+    default: module.DatasetsPage,
+  })),
+)
+
+export const DatasetDetailPage = lazy(() =>
+  import('@/features/datasets/pages/DatasetDetailPage').then((module) => ({
+    default: module.DatasetDetailPage,
+  })),
+)
+
+export const ProfilingPage = lazy(() =>
+  import('@/features/profiling/pages/ProfilingPage').then((module) => ({
+    default: module.ProfilingPage,
+  })),
+)
+
+export const ProfilingDetailPage = lazy(() =>
+  import('@/features/profiling/pages/ProfilingDetailPage').then((module) => ({
+    default: module.ProfilingDetailPage,
+  })),
+)
+
 export const SettingsPage = lazy(() =>
   import('@/features/settings/pages/SettingsPage').then((module) => ({
     default: module.SettingsPage,

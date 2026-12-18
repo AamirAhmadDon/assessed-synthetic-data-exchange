@@ -23,12 +23,7 @@ export interface PlatformModule {
   detail?: string
 }
 
-export type PlaceholderModuleId =
-  | 'datasets'
-  | 'profiling'
-  | 'synthesis'
-  | 'evaluation'
-  | 'exchange'
+export type PlaceholderModuleId = 'synthesis' | 'evaluation' | 'exchange'
 
 export const platformModules: PlatformModule[] = [
   {
@@ -46,10 +41,8 @@ export const platformModules: PlatformModule[] = [
     path: '/datasets',
     icon: Database,
     navGroup: 'primary',
-    status: 'planned',
-    description: 'Upload, validate and manage tabular datasets.',
-    detail:
-      'Dataset upload, validation and metadata management screens are planned for a subsequent frontend sprint. The backend datasets API is already available.',
+    status: 'available',
+    description: 'Upload, validate, inspect and delete tabular datasets.',
   },
   {
     id: 'profiling',
@@ -57,11 +50,9 @@ export const platformModules: PlatformModule[] = [
     path: '/profiling',
     icon: BarChart3,
     navGroup: 'primary',
-    status: 'planned',
+    status: 'available',
     description:
-      'Inspect dataset quality, distributions and sensitive-data candidates.',
-    detail:
-      'Profiling report views for dataset quality, column statistics and sensitive-data candidates are planned for a subsequent frontend sprint.',
+      'Inspect dataset quality, statistics, charts and sensitive-data candidates.',
   },
   {
     id: 'synthesis',

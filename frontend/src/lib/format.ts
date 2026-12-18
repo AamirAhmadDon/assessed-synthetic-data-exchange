@@ -58,3 +58,68 @@ export function formatDateTime(value: string): string {
     timeZoneName: 'short',
   }).format(date)
 }
+
+const FILE_SIZE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const
+
+export function formatFileSize(
+  bytes: number | null | undefined,
+): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) {
+    return '—'
+  }
+  if (bytes < 0) return '—'
+  if (bytes === 0) return '0 B'
+
+  let value = bytes
+  let unitIndex = 0
+  while (value >= 1024 && unitIndex < FILE_SIZE_UNITS.length - 1) {
+    value /= 1024
+    unitIndex += 1
+  }
+
+  const formatted =
+    unitIndex === 0
+      ? Math.round(value).toLocaleString('en-US')
+      : new Intl.NumberFormat('en-US', {
+          maximumFractionDigits: value >= 100 ? 0 : 1,
+        }).format(value)
+  return `${formatted} ${FILE_SIZE_UNITS[unitIndex]}`
+}
+
+export function formatNumber(
+  value: number | null | undefined,
+  options?: Intl.NumberFormatOptions,
+): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return '—'
+  }
+  return new Intl.NumberFormat('en-US', options).format(value)
+}
+
+export function formatStatistic(value: number | null | undefined): string {
+  return formatNumber(value, { maximumFractionDigits: 4 })
+}
+
+export function formatPercentage(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return '—'
+  }
+  return `${formatNumber(value, { maximumFractionDigits: 2 })}%`
+}
+
+export function formatDurationMs(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return '—'
+  }
+  if (value < 1000) {
+    return `${formatNumber(Math.round(value))} ms`
+  }
+  return `${formatNumber(value / 1000, { maximumFractionDigits: 2 })} s`
+}
+
+export function getErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim()) {
+    return error.message
+  }
+  return fallback
+}

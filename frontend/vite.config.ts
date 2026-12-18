@@ -32,6 +32,10 @@ export default defineConfig(({ mode }) => {
       css: false,
       restoreMocks: true,
       clearMocks: true,
+      // Cold lazy route chunks (Recharts) may transform slowly under parallel
+      // workers; keep test/hook limits comfortably above the async wait window.
+      testTimeout: 30000,
+      hookTimeout: 30000,
       include: ['src/**/*.{test,spec}.{ts,tsx}'],
     },
   }

@@ -7,6 +7,7 @@ interface ApiErrorInit {
   fieldErrors?: Record<string, string[]>
   isNetworkError?: boolean
   isTimeout?: boolean
+  isCanceled?: boolean
   details?: unknown
 }
 
@@ -21,6 +22,7 @@ export class ApiError extends Error {
   readonly fieldErrors: Record<string, string[]>
   readonly isNetworkError: boolean
   readonly isTimeout: boolean
+  readonly isCanceled: boolean
   readonly details: unknown
 
   constructor(init: ApiErrorInit) {
@@ -31,6 +33,7 @@ export class ApiError extends Error {
     this.fieldErrors = init.fieldErrors ?? {}
     this.isNetworkError = init.isNetworkError ?? false
     this.isTimeout = init.isTimeout ?? false
+    this.isCanceled = init.isCanceled ?? false
     this.details = init.details
   }
 }
@@ -127,6 +130,14 @@ export function toApiError(error: unknown): ApiError {
   if (error instanceof ApiError) return error
 
   if (axios.isAxiosError(error)) {
+    if (axios.isCancel(error) || error.code === 'ERR_CANCELED') {
+      return new ApiError({
+        message: 'The request was cancelled.',
+        code: error.code ?? 'ERR_CANCELED',
+        isCanceled: true,
+      })
+    }
+
     const response = error.response
     const isTimeout = error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT'
 

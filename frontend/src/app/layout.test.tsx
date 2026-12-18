@@ -5,6 +5,7 @@ import {
   getPlaceholderModule,
   type PlaceholderModuleId,
 } from '@/config/modules'
+
 import { HEALTHY_RESPONSE, TEST_TOKEN, TEST_USER } from '@/test/fixtures'
 import { installMockApi } from '@/test/mockApi'
 import { renderApp } from '@/test/renderApp'
@@ -16,6 +17,11 @@ function installAuthenticatedApi() {
     }
     if (config.method === 'get' && config.url === '/health/') {
       return { data: HEALTHY_RESPONSE }
+    }
+    if (config.method === 'get' && config.url === '/datasets/') {
+      return {
+        data: { count: 0, next: null, previous: null, results: [] },
+      }
     }
     throw new Error(`Unexpected request: ${config.method} ${config.url}`)
   })
@@ -36,8 +42,6 @@ const PLACEHOLDER_ROUTES: Array<{
   path: string
   label: string
 }> = [
-  { id: 'datasets', path: '/datasets', label: 'Datasets' },
-  { id: 'profiling', path: '/profiling', label: 'Profiling' },
   { id: 'synthesis', path: '/synthesis', label: 'Synthesis' },
   { id: 'evaluation', path: '/evaluation', label: 'Evaluation' },
   { id: 'exchange', path: '/exchange', label: 'Exchange' },
@@ -100,14 +104,7 @@ describe('App shell and routing', () => {
     expect(
       await screen.findByRole('heading', { level: 1, name: 'Datasets' }),
     ).toBeInTheDocument()
-    expect(
-      screen.getByText('Datasets is planned for a later sprint'),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        /Dataset upload, validation and metadata management screens are planned/,
-      ),
-    ).toBeInTheDocument()
+    expect(await screen.findByText('No datasets yet')).toBeInTheDocument()
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/datasets')
     })

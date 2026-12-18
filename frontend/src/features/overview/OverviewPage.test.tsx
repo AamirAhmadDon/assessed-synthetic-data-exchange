@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -35,9 +35,9 @@ describe('OverviewPage', () => {
     ).toBeInTheDocument()
 
     expect(await screen.findByText('Operational')).toBeInTheDocument()
-    expect(screen.getByText('2 of 7')).toBeInTheDocument()
+    expect(screen.getByText('4 of 7')).toBeInTheDocument()
     expect(
-      screen.getByText('5 modules planned for upcoming sprints'),
+      screen.getByText('3 modules planned for upcoming sprints'),
     ).toBeInTheDocument()
     expect(screen.getByText('Organization not provided')).toBeInTheDocument()
     expect(screen.getByText('@ada')).toBeInTheDocument()
@@ -48,7 +48,7 @@ describe('OverviewPage', () => {
     // Raw health values are displayed as returned by the backend.
     expect(screen.getAllByText('ok')).toHaveLength(2)
     expect(
-      screen.getByRole('link', { name: 'Datasets' }),
+      within(screen.getByRole('main')).getByRole('link', { name: 'Datasets' }),
     ).toHaveAttribute('href', '/datasets')
 
     const healthCall = api.calls.find((call) => call.url === '/health/')

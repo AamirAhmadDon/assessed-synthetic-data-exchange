@@ -19,6 +19,10 @@ The **Frontend Sprint 1 foundation** adds a React + TypeScript workspace in
 `frontend/` covering authentication, protected routing, the black sidebar
 application shell, an Overview backed by real account and health endpoints,
 read-only account settings and honest placeholder pages for planned modules.
+The **Frontend Sprint 2 workspace** adds real dataset management (list, upload,
+detail/metadata/schema, re-validation and delete) and persisted profiling
+reports with supported Recharts visualisations; Synthesis, Evaluation and
+Exchange remain honest placeholder pages.
 
 > Sprint 1 does **not** generate synthetic data and does **not** run privacy
 > attacks. Stage B generates synthetic CSVs, but it does **not** claim they are
@@ -34,7 +38,8 @@ read-only account settings and honest placeholder pages for planned modules.
 ## Current status
 
 Backend Sprint 1, Sprint 2 Stages A–D and Sprint 3 Stages A–B are implemented and
-verified, together with the frontend Sprint 1 foundation:
+verified, together with the frontend Sprint 1 foundation and the Sprint 2
+dataset management and profiling workspace:
 
 - Django 5.2 LTS + Django REST Framework backend.
 - PostgreSQL persistence with Psycopg 3.
@@ -77,17 +82,25 @@ verified, together with the frontend Sprint 1 foundation:
 - Backend automated tests: **379 passed** in the final local run (see
   [Running tests](#running-tests) for the exact verification output).
 - Frontend foundation in `frontend/`: React 19 + TypeScript + Vite 8 + Tailwind
-  CSS 4 + React Router 8 + TanStack Query + Axios + Zod + React Hook Form, with
-  design tokens, reusable primitives, responsive sidebar/sheet shell, auth UI,
-  protected routes, session restore/logout and a typed API client.
-- Frontend integration is limited to real backend capabilities: registration,
-  login, profile retrieval, logout and health. Datasets, Profiling, Synthesis,
+  CSS 4 + React Router 8 + TanStack Query + Axios + Zod + React Hook Form +
+  Recharts, with design tokens, reusable primitives, responsive sidebar/sheet
+  shell, auth UI, protected routes, session restore/logout and a typed API
+  client.
+- Frontend Sprint 2 dataset management and profiling workspace in `frontend/`:
+  paginated dataset list, multipart CSV upload with client and backend
+  validation issues, detail/delete, metadata and schema review, re-validation,
+  persisted profiling report view (summary, quality findings, missing values,
+  categorical top values, column statistics, sensitive-data candidates),
+  Recharts bar charts built only from persisted report data, and synchronous
+  run/re-profile.
+- Frontend integration covers only real backend capabilities: registration,
+  login, profile retrieval, logout, health, datasets and profiling. Synthesis,
   Evaluation and Exchange are honest placeholder routes in the frontend.
-- Frontend automated tests: **57 passed** in 10 Vitest/RTL test files (see
+- Frontend automated tests: **98 passed** in 16 Vitest/RTL test files (see
   [Frontend tests](#frontend-tests)).
-- Frontend foundation documentation in `frontend/README.md` (setup, design
-  tokens, auth/API behaviour, responsive/accessibility notes, tests and
-  Sprint 2 readiness).
+- Frontend documentation in `frontend/README.md` (setup, design tokens,
+  auth/API behaviour, dataset/profiling behaviour, chart data limits,
+  responsive/accessibility notes, tests and Sprint 3 readiness).
 - Documentation for architecture, database design, API, Sprint 1 delivery,
   Sprint 2 Stages A–D and Sprint 3 Stages A–B exchange requests, delivery,
   audit and report retrieval.
@@ -272,6 +285,7 @@ verified, together with the frontend Sprint 1 foundation:
 | Frontend framework | React 19.3 + React Router 8.5 |
 | Frontend build and styling | Vite 8.4 + Tailwind CSS 4.3 |
 | Frontend UI | Radix UI primitives, shadcn/ui-style components, Lucide icons, Inter Variable |
+| Frontend charts | Recharts 3.11 (profiling reports only, lazily loaded with the report route) |
 | Frontend data and forms | TanStack Query 5.108, Axios 1.22, Zod 4.6, React Hook Form 7.93 |
 | Frontend tests and lint | Vitest 5.1, Testing Library 16.3, jsdom 31.3, Oxlint 1.97 |
 
@@ -294,7 +308,7 @@ verified, together with the frontend Sprint 1 foundation:
 â”œâ”€â”€ tests/                 # isolated pytest suites and fake worker
 â”œâ”€â”€ workers/ml/            # standalone Python 3.12 JSON worker
 â”œâ”€â”€ .venv-ml/              # ignored Python 3.12 worker environment
-├── frontend/              # React + TypeScript workspace (Frontend Sprint 1)
+├── frontend/              # React + TypeScript workspace (Frontend Sprint 2)
 │   ├── src/               # shell, design system, auth, features, tests
 │   ├── public/            # ASDE favicon
 │   ├── .env.example       # VITE_* template (no secrets)
@@ -601,11 +615,12 @@ Invoke-RestMethod `
   -Headers @{ Authorization = "Token $token" }
 ```
 
-## Frontend (Sprint 1 foundation)
+## Frontend (Sprint 2 dataset management and profiling)
 
 The `frontend/` workspace is a React + TypeScript + Vite application
 integrated with the existing Django API. It does not replace or modify the
-backend.
+backend. Sprint 1 delivered authentication, the shell, design system and API
+client; Sprint 2 adds dataset management and real persisted profiling reports.
 
 ### What is real vs placeholder
 
@@ -613,10 +628,12 @@ backend.
 |---|---|---|
 | Sign in / create account | Real | `POST /api/v1/accounts/login/`, `POST /api/v1/accounts/register/` |
 | Session restore / sign out | Real | `GET /api/v1/accounts/me/`, `POST /api/v1/accounts/logout/` |
-| Overview | Real | Signed-in profile plus live `GET /api/v1/health/` result |
+| Overview | Real | Signed-in profile plus live `GET /api/v1/health/` result and module availability |
+| Datasets (`/datasets`, `/datasets/:datasetId`) | Real | `GET/POST /api/v1/datasets/`, `GET/DELETE /api/v1/datasets/{uuid}/`, `POST /api/v1/datasets/{uuid}/validate/`: list/upload/detail/delete, metadata/schema, validation issues and latest profiling summary |
+| Profiling (`/profiling`, `/profiling/:datasetId`) | Real | `GET /api/v1/datasets/` status index plus `GET/POST /api/v1/datasets/{uuid}/profile/`: latest persisted report, quality/missing/column/sensitive-data views, Recharts charts from persisted data, synchronous run/re-profile |
 | Settings | Real (read-only) | Profile fields from `GET /api/v1/accounts/me/`; the backend exposes no profile editing endpoint |
-| Datasets, Profiling, Synthesis, Evaluation, Exchange | Honest placeholders | No frontend screens for these modules yet; no fake data or controls |
-| Protected routes, responsive shell, design system, API client | Real | Frontend foundation only |
+| Synthesis, Evaluation, Exchange | Honest placeholders | Planned-module pages with no fake tables, charts, numbers or controls yet |
+| Protected routes, responsive shell, design system, API client, charts | Real | Shared `apiClient`, TanStack Query cache, lazy routes and accessible Recharts visualisations |
 
 ### Run locally with the dev proxy
 
@@ -641,6 +658,17 @@ exposed to browser code, so never place secrets in them.
 | `VITE_API_BASE_URL` | `/api/v1` | Axios base URL; use an absolute URL only for production or direct API access |
 | `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8000` | Django origin used by the Vite dev proxy (development only) |
 | `VITE_API_TIMEOUT_MS` | `15000` | Request timeout in milliseconds |
+| `VITE_MAX_UPLOAD_SIZE_BYTES` | `26214400` (25 MB) | Client-side upload size guard mirroring the backend `ASDE_MAX_UPLOAD_SIZE_BYTES`; the backend remains authoritative |
+
+The backend accepts only `.csv` files and paginates datasets newest first with
+`page`/`page_size` (no search, filter or sort parameters). Uploads and profiling
+runs are synchronous; the UI exposes loading, refetching, empty, error/retry,
+403/404 and structured validation states without inventing metrics. Profiling
+reports contain persisted numeric summary statistics, missing-value counts and
+backend-capped categorical top values; the API returns no histogram bins or raw
+samples, so no numeric histograms are drawn. Only the authentication token is
+stored in `localStorage`; dataset and report data stay in the in-memory query
+cache.
 
 ### Frontend scripts
 
@@ -668,7 +696,25 @@ Run inside `frontend/`:
 - Signing out calls `POST /accounts/logout/` and always clears the local
   session even when the request fails.
 - API errors are normalised into one `ApiError` shape (DRF `detail`, field
-  errors, structured `{code, message, errors}`, network and timeout failures).
+  errors, structured `{code, message, errors}` including CSV validation issues,
+  cancellation, network and timeout failures).
+- Protected dataset and profiling requests use the same `Authorization: Token`
+  header. A `401` clears the token and query cache and shows the session-ended
+  notice; `403` shows access denied; `404` shows not found (including
+  out-of-range dataset pages with a return to page 1).
+- Uploads send multipart `FormData` (`file` plus optional trimmed `name`/
+  `description`) with a client-side size guard defaulting to 25 MB, disable the
+  form while pending, show progress when available and abort the client request
+  on cancel. Backend field errors map to form fields and structured CSV
+  validation issues are listed with row/column details when provided.
+- Dataset detail shows persisted metadata/schema, re-validation results and the
+  latest profiling summary. Profiling runs synchronously via
+  `POST /datasets/{uuid}/profile/` (validating first if needed), stores a new
+  immutable report, and the profile workspace displays that latest report.
+  Query keys and invalidation keep dataset lists/details, profiling summaries
+  and reports in sync after upload, validation, deletion and profiling actions.
+  There are no mock metrics, numeric histograms, report-history browser,
+  polling or fake search/filter controls.
 - Registration sends only documented fields (`username`, `email`, `password`,
   `password_confirm`, optional `first_name`/`last_name`) and never a role.
 - See [`frontend/README.md`](frontend/README.md) for architecture, design
@@ -754,25 +800,29 @@ npm run test
 ```
 
 The frontend suite uses Vitest, React Testing Library and jsdom. A mock Axios
-adapter is installed on the real `apiClient`, so tests exercise the actual
-interceptors, services, TanStack Query hooks, providers and router. Latest
+adapter (`installMockApi` / `installAuthenticatedMockApi`) is installed on the
+real `apiClient`, so tests exercise the actual interceptors, services, TanStack
+Query hooks, providers and router. Coverage includes dataset list/upload/detail/
+delete and error states, query invalidation, profiling index/report loading/
+empty/error paths, missing/numeric/categorical rendering, chart data builders,
+multipart/auth headers, nested active navigation and protected routes. Latest
 verified result (18 December 2026):
 
 ```text
-Test Files  10 passed (10)
-Tests       57 passed (57)
+Test Files  16 passed (16)
+Tests       98 passed (98)
 ```
 
 Typecheck, lint and production build were also verified on the same date:
 
 ```powershell
-npm run typecheck   # tsc -b
-npm run lint        # oxlint
-npm run build       # tsc -b && vite build
+npm run typecheck   # tsc -b, no errors
+npm run lint        # oxlint, no warnings or errors
+npm run build       # tsc -b && vite build, success (code-split lazy routes)
 ```
 
-The backend test suite was not changed by the frontend foundation sprint; the
-379-passed backend result above remains the last recorded backend run.
+The backend was not modified by the frontend sprints; the 379-passed backend
+result above remains the last recorded backend run.
 
 ## Security and production checklist
 
@@ -987,12 +1037,27 @@ placement, raw-file preservation and ingestion instructions.
   is enabled, regex/column-name heuristics still run with safe metadata. With
   `ASDE_PII_FALLBACK_TO_REGEX=False`, worker failure fails profiling safely.
 - Profiling is synchronous; no Celery/queue implementation yet.
-- The frontend is a Sprint 1 foundation only. Authentication, session restore,
-  logout, Overview/health and read-only Settings are wired to the backend;
-  Datasets, Profiling, Synthesis, Evaluation and Exchange are honest placeholder
-  pages with no API integration yet. There is no profile editing, password
-  change, password reset or email-verification UI because the backend exposes
-  no endpoints for those flows.
+- The frontend covers Sprint 1 authentication/shell/settings plus Sprint 2
+  dataset management and profiling. Synthesis, Evaluation and Exchange remain
+  honest placeholder pages with no frontend API integration yet. There is no
+  profile editing, password change, password reset or email-verification UI
+  because the backend exposes no endpoints for those flows.
+- Frontend profiling is synchronous and displays only the latest persisted
+  report; there is no report-history browser, polling/progress stream or
+  cancellation for the profile POST, and every successful re-profile stores a
+  new immutable backend report. Numeric columns are shown as summary statistics
+  only because the profiling API returns no histogram bins or raw samples;
+  categorical charts use backend-capped persisted top values, not complete
+  frequency tables. Redacted columns are excluded from charts with a notice.
+- Dataset uploads are single-request multipart uploads guarded client-side to
+  25 MB by default (`VITE_MAX_UPLOAD_SIZE_BYTES`, mirroring the authoritative
+  backend limit). Invalid CSV uploads return structured validation issues;
+  uploads and profiling run synchronously on the backend, so aborting a client
+  upload does not cancel server work already in progress.
+- The datasets API supports only `page`/`page_size` pagination; the frontend
+  intentionally has no fake search, filtering, sorting, rename, download/export
+  or raw-row preview controls because the backend exposes no such endpoints or
+  response fields.
 - Backend CORS remains unconfigured. Local development uses the Vite `/api`
   proxy; production requires either a same-origin reverse proxy or explicit
   backend CORS allow-listing, plus SPA history fallback to `index.html`.
@@ -1047,4 +1112,4 @@ placement, raw-file preservation and ingestion instructions.
 ## Project identity
 
 **ASDE - Assessed Synthetic Data Exchange**
-**Current milestone: Sprint 1 complete; Sprint 2 Stages A–D implemented; Sprint 3 Stages A–B exchange request, secure delivery, audit and report retrieval implemented; Frontend Sprint 1 foundation implemented**
+**Current milestone: Sprint 1 complete; Sprint 2 Stages A–D implemented; Sprint 3 Stages A–B exchange request, secure delivery, audit and report retrieval implemented; Frontend Sprint 1 foundation and Sprint 2 dataset management and profiling implemented**

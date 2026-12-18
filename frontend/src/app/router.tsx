@@ -9,10 +9,14 @@ import { PublicOnlyRoute } from '@/features/auth/components/PublicOnlyRoute'
 
 import {
   AppLayout,
+  DatasetDetailPage,
+  DatasetsPage,
   LoginPage,
   NotFoundPage,
   OverviewPage,
   PlaceholderModulePage,
+  ProfilingDetailPage,
+  ProfilingPage,
   RegisterPage,
   SettingsPage,
 } from './lazyPages'
@@ -36,14 +40,10 @@ export const routes: RouteObject[] = [
             element: <Navigate to="/overview" replace />,
           },
           { path: 'overview', element: <OverviewPage /> },
-          {
-            path: 'datasets',
-            element: <PlaceholderModulePage moduleId="datasets" />,
-          },
-          {
-            path: 'profiling',
-            element: <PlaceholderModulePage moduleId="profiling" />,
-          },
+          { path: 'datasets', element: <DatasetsPage /> },
+          { path: 'datasets/:datasetId', element: <DatasetDetailPage /> },
+          { path: 'profiling', element: <ProfilingPage /> },
+          { path: 'profiling/:datasetId', element: <ProfilingDetailPage /> },
           {
             path: 'synthesis',
             element: <PlaceholderModulePage moduleId="synthesis" />,

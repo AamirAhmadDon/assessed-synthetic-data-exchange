@@ -25,7 +25,6 @@ function NavigationLink({ module, onNavigate }: NavigationLinkProps) {
     <li>
       <NavLink
         to={module.path}
-        end
         onClick={onNavigate}
         className={({ isActive }) =>
           cn(
@@ -129,7 +128,7 @@ export function SidebarContent({ onNavigate, onClose }: SidebarContentProps) {
         </nav>
 
         <p className="mt-6 px-3 text-[11px] leading-5 text-asde-sidebar-muted">
-          Frontend Foundation · Sprint 1
+          Workspace modules · Sprint 2
         </p>
       </div>
 
